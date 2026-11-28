@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" role="img" aria-label="SAHAJ Caring Lavender Voice Assistant Logo">
+  <defs>
+    <linearGradient id="sahajMicGrad" x1="32" y1="22" x2="88" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B69AE8" />
+      <stop offset="100%" stop-color="#7855B8" />
+    </linearGradient>
+    <linearGradient id="sahajRingGrad" x1="12" y1="12" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E9DFFF" />
+      <stop offset="100%" stop-color="#D7C4FA" />
+    </linearGradient>
+  </defs>
+  <!-- Outer soft lavender halo -->
+  <circle cx="60" cy="60" r="56" fill="#F0E9FF" />
+  <circle cx="60" cy="60" r="46" fill="#E9DFFF" fill-opacity="0.7" />
+  <!-- Caring sound-wave arcs -->
+  <path d="M23 48C19 55 19 65 23 72" stroke="#9675D3" stroke-width="3.5" stroke-linecap="round" opacity="0.65" />
+  <path d="M97 48C101 55 101 65 97 72" stroke="#9675D3" stroke-width="3.5" stroke-linecap="round" opacity="0.65" />
+  <path d="M15 41C9.5 52 9.5 68 15 79" stroke="#B69AE8" stroke-width="3" stroke-linecap="round" opacity="0.45" />
+  <path d="M105 41C110.5 52 110.5 68 105 79" stroke="#B69AE8" stroke-width="3" stroke-linecap="round" opacity="0.45" />
+  <!-- Central circular badge -->
+  <circle cx="60" cy="60" r="36" fill="url(#sahajMicGrad)" />
+  <!-- Clean white microphone -->
+  <rect x="51.5" y="37" width="17" height="28" rx="8.5" fill="#FFFFFF" />
+  <path d="M43.5 58.5C43.5 67.6127 50.8873 75 60 75C69.1127 75 76.5 67.6127 76.5 58.5" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" />
+  <path d="M60 75V83.5" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" />
+  <path d="M51 83.5H69" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" />
+</svg>

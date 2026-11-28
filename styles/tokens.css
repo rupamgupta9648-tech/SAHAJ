@@ -1,0 +1,54 @@
+:root {
+  /* Exact Brand & Surface Palette */
+  --bg-main: #FAF8FF;
+  --bg-secondary: #F5F0FF;
+  --surface: #FFFFFF;
+  --brand-primary: #B69AE8;
+  --brand-secondary: #9675D3;
+  --purple-light: #E9DFFF;
+  --purple-pale: #F0E9FF;
+  --brand-deep: #7855B8;
+  --text-main: #29213A;
+  --text-secondary: #716981;
+  --border: #E9E2F2;
+  --success: #228B62;
+  --success-bg: #EAF6F1;
+  --success-border: #B7E1D0;
+  --error: #D65363;
+  --error-bg: #FDF0F2;
+  --error-border: #F2C4CA;
+
+  /* Typography */
+  --font-sans: 'Inter', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont,
+    'Kohinoor Devanagari', 'Devanagari Sangam MN', 'Segoe UI', Roboto, sans-serif;
+
+  --text-display: clamp(1.875rem, 3.2vw, 2.25rem);   /* 30px - 36px */
+  --text-section: clamp(1.375rem, 2.2vw, 1.625rem);  /* 22px - 26px */
+  --text-important: 1.25rem;                         /* 20px */
+  --text-body: 1.125rem;                             /* 18px */
+  --text-support: 1rem;                              /* 16px */
+
+  /* Radii */
+  --radius-surface: 20px;
+  --radius-surface-lg: 24px;
+  --radius-btn: 16px;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-soft: 0 8px 28px rgba(120, 85, 184, 0.08);
+  --shadow-card: 0 4px 16px rgba(41, 33, 58, 0.04);
+  --shadow-mic: 0 14px 36px rgba(120, 85, 184, 0.28);
+  --shadow-mic-glow: 0 0 0 14px rgba(233, 223, 255, 0.55), 0 18px 44px rgba(120, 85, 184, 0.24);
+
+  /* Touch Targets & Layout */
+  --touch-min: 48px;
+  --touch-primary: 56px;
+  --content-max-width: 720px;
+  --nav-height: 76px;
+  --header-height: 72px;
+
+  /* Transitions */
+  --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 180ms;
+  --duration-normal: 280ms;
+}

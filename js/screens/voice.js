@@ -1,0 +1,191 @@
+import { t } from '../i18n.js';
+import { icons } from '../icons.js';
+import { escapeHTML } from '../utils.js';
+import { renderMicButton } from '../components/micButton.js';
+import { isSpeechRecognitionSupported } from '../speech.js';
+
+/**
+ * Voice Assistant Screen.
+ * Supports live Web Speech API transcription + honest fallback input & sample phrases.
+ */
+export function renderVoiceScreen({
+  lang,
+  micState, // 'listening' | 'processing' | 'success' | 'error'
+  transcript,
+  statusText,
+  errorNotice,
+  assistantReply,
+  createdReminder,
+  showFallback,
+  onBack,
+  onMicTap,
+  onStopListening,
+  onCancel,
+  onRetry,
+  onSubmitText,
+  onToggleFallback,
+  onOpenReminders,
+  onOpenReadAloud
+}) {
+  const speechSupported = isSpeechRecognitionSupported();
+  const samplePhrases = t(lang, 'samplePhrases') || [];
+
+  let headingText = t(lang, 'listeningHeading');
+  if (micState === 'processing') headingText = t(lang, 'processingStatus');
+  else if (micState === 'success') headingText = t(lang, 'successStatus');
+  else if (micState === 'error') headingText = t(lang, 'errorStatus');
+
+  const chipsHtml = samplePhrases
+    .map(
+      (phrase, idx) => `
+      <button type="button" class="sample-chip" data-sample-idx="${idx}">
+        "${escapeHTML(phrase)}"
+      </button>
+    `
+    )
+    .join('');
+
+  return {
+    html: `
+      <section class="screen-container voice-screen" aria-labelledby="voice-heading">
+        <div class="screen-top-bar">
+          <button type="button" id="voice-back-btn" class="btn-back">
+            ${icons.arrowLeft}
+            <span>${t(lang, 'back')}</span>
+          </button>
+        </div>
+
+        <header class="voice-header">
+          <h1 id="voice-heading" class="heading-display">${escapeHTML(headingText)}</h1>
+          <p class="text-body text-support">${t(lang, 'listeningSupport')}</p>
+        </header>
+
+        <div class="voice-centre">
+          ${renderMicButton({
+            id: 'voice-mic-btn',
+            state: micState,
+            ariaLabel: micState === 'listening' ? t(lang, 'stopListening') : t(lang, 'retry')
+          })}
+          <p class="voice-status-label" aria-live="polite">${escapeHTML(statusText)}</p>
+        </div>
+
+        <div class="transcript-box" aria-live="polite">
+          ${
+            transcript
+              ? `<p class="transcript-text">“${escapeHTML(transcript)}”</p>`
+              : `<p class="transcript-placeholder">${escapeHTML(t(lang, 'transcriptPlaceholder'))}</p>`
+          }
+        </div>
+
+        ${errorNotice ? `
+          <div class="notice-box error" role="alert">
+            ${icons.alertCircle}
+            <span>${escapeHTML(errorNotice)}</span>
+          </div>
+        ` : ''}
+
+        ${assistantReply ? `
+          <div class="notice-box ${createdReminder ? 'success' : 'info'}" role="status">
+            ${createdReminder ? icons.checkCircle : icons.volume}
+            <div style="display:flex;flex-direction:column;gap:10px;width:100%;">
+              <span class="text-important">${escapeHTML(assistantReply)}</span>
+              ${createdReminder ? `
+                <div>
+                  <button type="button" id="voice-view-reminders-btn" class="btn btn-soft btn-sm">
+                    ${icons.bell}
+                    <span>${t(lang, 'voiceReminderActionView')}</span>
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="voice-controls">
+          ${micState === 'listening' ? `
+            <button type="button" id="voice-stop-btn" class="btn btn-primary">
+              ${icons.stop}
+              <span>${t(lang, 'stopListening')}</span>
+            </button>
+          ` : `
+            <button type="button" id="voice-retry-btn" class="btn btn-primary">
+              ${icons.refresh}
+              <span>${t(lang, 'retry')}</span>
+            </button>
+          `}
+          <button type="button" id="voice-cancel-btn" class="btn btn-secondary">
+            ${icons.x}
+            <span>${t(lang, 'cancel')}</span>
+          </button>
+        </div>
+
+        <div class="surface-card voice-fallback-card">
+          ${!speechSupported ? `
+            <div class="notice-box info">
+              ${icons.info}
+              <span>${escapeHTML(t(lang, 'speechUnsupportedNotice'))}</span>
+            </div>
+          ` : `
+            <button type="button" id="toggle-fallback-btn" class="btn btn-ghost btn-sm" aria-expanded="${showFallback ? 'true' : 'false'}">
+              ${escapeHTML(t(lang, 'typeInsteadToggle'))}
+            </button>
+          `}
+
+          ${(!speechSupported || showFallback) ? `
+            <form id="voice-text-form" class="form-field" style="gap:12px;">
+              <label for="voice-text-input" class="form-label">${escapeHTML(t(lang, 'typeCommandLabel'))}</label>
+              <input
+                id="voice-text-input"
+                type="text"
+                class="form-input"
+                placeholder="${escapeHTML(t(lang, 'typeCommandPlaceholder'))}"
+                value="${escapeHTML(transcript || '')}"
+              />
+              <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                <button type="submit" class="btn btn-primary btn-sm" style="flex:1 1 160px;">
+                  ${escapeHTML(t(lang, 'runCommandBtn'))}
+                </button>
+                <button type="button" id="quick-read-aloud-btn" class="btn btn-soft btn-sm">
+                  ${icons.volume}
+                  <span>${escapeHTML(t(lang, 'openReadAloudQuick'))}</span>
+                </button>
+              </div>
+            </form>
+
+            <div>
+              <p class="text-support" style="margin-bottom:10px;font-weight:600;">${escapeHTML(t(lang, 'samplesTitle'))}</p>
+              <div class="sample-phrases-list">
+                ${chipsHtml}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </section>
+    `,
+    mount(container) {
+      container.querySelector('#voice-back-btn')?.addEventListener('click', onBack);
+      container.querySelector('#voice-mic-btn')?.addEventListener('click', onMicTap);
+      container.querySelector('#voice-stop-btn')?.addEventListener('click', onStopListening);
+      container.querySelector('#voice-retry-btn')?.addEventListener('click', onRetry);
+      container.querySelector('#voice-cancel-btn')?.addEventListener('click', onCancel);
+      container.querySelector('#toggle-fallback-btn')?.addEventListener('click', onToggleFallback);
+      container.querySelector('#voice-view-reminders-btn')?.addEventListener('click', onOpenReminders);
+      container.querySelector('#quick-read-aloud-btn')?.addEventListener('click', onOpenReadAloud);
+
+      container.querySelector('#voice-text-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = container.querySelector('#voice-text-input');
+        const val = input?.value?.trim() || '';
+        if (val) onSubmitText(val);
+      });
+
+      container.querySelectorAll('.sample-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const idx = Number(chip.getAttribute('data-sample-idx'));
+          const phrase = samplePhrases[idx];
+          if (phrase) onSubmitText(phrase);
+        });
+      });
+    }
+  };
+}
