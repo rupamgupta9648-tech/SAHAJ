@@ -8,6 +8,15 @@ export function isSpeechRecognitionSupported() {
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
 
+export function getSpeechRecognitionErrorType(errorCode) {
+  if (['not-allowed', 'service-not-allowed'].includes(errorCode)) return 'permission';
+  if (errorCode === 'audio-capture') return 'microphone';
+  if (errorCode === 'network') return 'network';
+  if (errorCode === 'no-speech') return 'no-speech';
+  if (['unsupported', 'language-not-supported'].includes(errorCode)) return 'unsupported';
+  return 'unknown';
+}
+
 export function isTTSSupported() {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
@@ -90,17 +99,25 @@ export class VoiceRecognizer {
 
   start({ lang = 'en', onInterim, onFinal, onError, onEnd }) {
     this.abort();
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const SpeechRec = typeof window !== 'undefined'
+      ? window.SpeechRecognition || window.webkitSpeechRecognition
+      : null;
     if (!SpeechRec) {
       onError?.('unsupported');
       return false;
     }
 
-    const rec = new SpeechRec();
-    rec.lang = getSpeechLangCode(lang);
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
+    let rec;
+    try {
+      rec = new SpeechRec();
+      rec.lang = getSpeechLangCode(lang);
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+    } catch {
+      onError?.('start-failed');
+      return false;
+    }
 
     this.sessionId += 1;
     const session = {
@@ -237,7 +254,7 @@ export class SpeechPlayer {
   }
 
   speak(text, { lang = 'en', rate = 0.95, voiceURI = '', onState, onError } = {}) {
-    if (!isTTSSupported()) {
+    if (!isTTSSupported() || typeof SpeechSynthesisUtterance === 'undefined') {
       onError?.('unsupported');
       return false;
     }

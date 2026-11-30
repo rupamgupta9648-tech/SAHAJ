@@ -9,11 +9,24 @@ import {
   getTodayISO
 } from './utils.js';
 import {
+  getSpeechRecognitionErrorType,
   isSpeechRecognitionSupported,
   speechPlayer,
   voiceRecognizer
 } from './speech.js';
-import { parseReminderClarification, parseVoiceCommand } from './intentParser.js';
+import { parseReminderClarification, recognizeIntent } from './intentParser.js';
+import { ConversationManager } from './conversationManager.js';
+import {
+  createReminderFromDraft,
+  deleteReminderFromIntent,
+  findReminderMatches,
+  updateReminderFromIntent
+} from './reminderOperations.js';
+import {
+  composeContextualResponse,
+  composeOperationResponse,
+  presentAssistantResponse
+} from './responseComposer.js';
 
 import { renderWelcomeScreen } from './screens/welcome.js';
 import { renderLanguageScreen } from './screens/language.js';
@@ -96,6 +109,7 @@ const appState = {
   lang: store.getLanguage(),
   screen: store.isOnboarded() ? 'home' : 'welcome',
   previousScreen: 'home',
+  conversation: new ConversationManager(),
 
   // Voice assistant state
   voice: {
@@ -164,6 +178,36 @@ function announce(message) {
   announcerEl.textContent = '';
   requestAnimationFrame(() => {
     announcerEl.textContent = message;
+  });
+}
+
+function showAssistantResponse(type, options = {}) {
+  return showAssistantMessage(composeContextualResponse({ type, language: appState.lang, ...options }));
+}
+
+function showAssistantMessage(message) {
+  presentAssistantResponse(message, {
+    language: appState.lang,
+    onDisplay: (text) => {
+      appState.voice.assistantReply = text;
+      render();
+    },
+    speak: (text, { lang }) => speakAssistantResponse(text, lang)
+  });
+  return message;
+}
+
+function speakAssistantResponse(text, lang = appState.lang) {
+  return speechPlayer.speak(text, {
+    lang,
+    onError: (errorCode) => {
+      if (appState.screen !== 'voice') return;
+      appState.voice.errorNotice = t(
+        appState.lang,
+        errorCode === 'unsupported' ? 'ttsUnsupportedNotice' : 'ttsErrorNotice'
+      );
+      render();
+    }
   });
 }
 
@@ -492,16 +536,24 @@ function beginListening() {
 
       appState.voice.micState = 'error';
       appState.voice.statusText = t(appState.lang, 'errorStatus');
-      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+      const errorType = getSpeechRecognitionErrorType(errCode);
+      if (errorType === 'permission') {
         appState.voice.errorNotice = t(appState.lang, 'micDeniedNotice');
         appState.voice.showFallback = true;
-      } else if (errCode === 'no-speech') {
+      } else if (errorType === 'microphone') {
+        appState.voice.errorNotice = t(appState.lang, 'micUnavailableNotice');
+        appState.voice.showFallback = true;
+      } else if (errorType === 'network') {
+        appState.voice.errorNotice = t(appState.lang, 'speechNetworkNotice');
+        appState.voice.showFallback = true;
+      } else if (errorType === 'no-speech') {
         appState.voice.errorNotice = t(appState.lang, 'noSpeechNotice');
-      } else if (errCode === 'unsupported') {
+      } else if (errorType === 'unsupported') {
         appState.voice.errorNotice = t(appState.lang, 'speechUnsupportedNotice');
         appState.voice.showFallback = true;
       } else {
-        appState.voice.errorNotice = t(appState.lang, 'noSpeechNotice');
+        appState.voice.errorNotice = t(appState.lang, 'speechStartFailedNotice');
+        appState.voice.showFallback = true;
       }
       render();
     }
@@ -628,7 +680,7 @@ function enterVoiceClarification(draft, promptText, errorText = '') {
   appState.voice.hasProcessedCurrentSession = false;
   render();
   announce(errorText ? `${errorText} ${promptText}` : promptText);
-  speechPlayer.speak(errorText ? `${errorText} ${promptText}` : promptText, { lang: appState.lang });
+  speakAssistantResponse(errorText ? `${errorText} ${promptText}` : promptText, appState.lang);
 }
 
 function openReminderReviewFromDraft(draft, validationError = '') {
@@ -706,6 +758,163 @@ function handleParsedReminder(parsed) {
   openReminderReviewFromDraft(parsed, '');
 }
 
+function resolveConversationReminder(parsed = {}) {
+  const reminders = store.getReminders();
+  const identifier = parsed.reminderId;
+  if (identifier) {
+    const identified = reminders.find((item) => item.id === identifier);
+    if (identified) return identified;
+  }
+  const task = String(parsed.taskDescription || parsed.title || '').trim().toLowerCase();
+  if (!task) return null;
+  const matches = reminders.filter((item) => {
+    const title = item.title.trim().toLowerCase();
+    return title === task || title.includes(task) || task.includes(title);
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function handleUpdateReminder(parsed) {
+  const target = resolveConversationReminder(parsed);
+  if (!target) {
+    appState.conversation.setPendingClarification({
+      intent: 'edit_reminder',
+      reminderId: null,
+      taskDescription: parsed.taskDescription || '',
+      missingInformation: ['reminderId']
+    });
+    appState.voice.micState = 'success';
+    showAssistantResponse('clarify-target');
+    return;
+  }
+  const patch = {};
+  if (parsed.date) patch.date = parsed.date;
+  if (parsed.time) patch.time = parsed.time;
+  if (parsed.title && parsed.title !== target.title) {
+    const looksLikeNewTitle = !/(reminder|change|update|edit|badlo|badal|that|just|last)/i.test(parsed.title);
+    if (looksLikeNewTitle) patch.title = parsed.title;
+  }
+  if (!Object.keys(patch).length) {
+    appState.conversation.setPendingClarification({
+      intent: 'edit_reminder',
+      reminderId: target.id,
+      taskDescription: target.title,
+      missingInformation: ['date or time']
+    });
+    appState.voice.micState = 'success';
+    showAssistantResponse('clarify-change');
+    return;
+  }
+  const result = updateReminderFromIntent({
+    store,
+    target,
+    patch,
+    validate: (draft, ignoreId) => validateReminderDraft(draft, appState.lang, ignoreId)
+  });
+  if (!result.ok && result.reason === 'invalid') {
+    appState.voice.micState = 'error';
+    showAssistantResponse('validation-error', { errorMessage: result.validation.message });
+    return;
+  }
+  if (!result.ok) {
+    appState.voice.micState = 'error';
+    showAssistantMessage(composeOperationResponse({ operation: 'update', confirmed: false, language: appState.lang }));
+    return;
+  }
+  const updated = result.reminder;
+  appState.conversation.rememberReminderAction('update', updated);
+  appState.conversation.clearPendingClarification();
+  appState.voice.createdReminder = updated;
+  appState.voice.micState = 'success';
+  const changes = [];
+  if (patch.title) changes.push(`task ${patch.title}`);
+  if (patch.date) changes.push(formatFriendlyDate(patch.date, appState.lang));
+  if (patch.time) changes.push(formatTime12h(patch.time));
+  showAssistantMessage(composeOperationResponse({ operation: 'update', confirmed: true, language: appState.lang,
+    title: updated.title,
+    change: changes.join(', ')
+  }));
+}
+
+function handleDeleteReminder(parsed) {
+  const target = resolveConversationReminder(parsed);
+  if (!target) {
+    appState.conversation.setPendingClarification({
+      intent: 'delete_reminder',
+      reminderId: null,
+      taskDescription: parsed.taskDescription || '',
+      missingInformation: ['reminderId']
+    });
+    appState.voice.micState = 'success';
+    showAssistantResponse('clarify-target');
+    return;
+  }
+  if (parsed.confirmed !== true) {
+    appState.conversation.setPendingClarification({
+      intent: 'delete_reminder',
+      reminderId: target.id,
+      taskDescription: target.title,
+      missingInformation: ['confirmation']
+    });
+    appState.voice.micState = 'success';
+    showAssistantResponse('confirm-delete', { title: target.title });
+    return;
+  }
+  const result = deleteReminderFromIntent({ store, reminderId: target.id, confirmed: parsed.confirmed });
+  if (!result.ok) {
+    appState.voice.micState = 'error';
+    showAssistantMessage(composeOperationResponse({ operation: 'delete', confirmed: false, language: appState.lang }));
+    return;
+  }
+  const deleted = result.reminder;
+  appState.conversation.rememberReminderAction('delete', deleted);
+  appState.conversation.clearPendingClarification();
+  appState.voice.micState = 'success';
+  appState.voice.createdReminder = null;
+  render();
+  if (deleted) {
+    showToast(t(appState.lang, 'reminderDeletedToast'), {
+      label: t(appState.lang, 'undo'),
+      onClick: () => {
+        store.restoreReminder(deleted);
+        appState.conversation.rememberReminderAction('restore', deleted);
+        render();
+      }
+    });
+  }
+  showAssistantMessage(composeOperationResponse({
+    operation: 'delete',
+    confirmed: true,
+    language: appState.lang,
+    title: deleted?.title || target.title
+  }));
+}
+
+function handleQueryReminders(parsed) {
+  if (parsed.dateNeedsClarification) {
+    appState.voice.micState = 'success';
+    showAssistantResponse('clarify-next-week');
+    return;
+  }
+  const date = parsed.date;
+  const task = String(parsed.taskDescription || parsed.title || '').trim();
+  const matches = findReminderMatches(store.getReminders(), {
+    date,
+    taskDescription: task,
+    excludeReminderIds: parsed.excludeReminderIds || []
+  });
+  appState.conversation.rememberReminderList(matches, { date, taskDescription: task });
+  appState.voice.micState = 'success';
+  const items = matches.map((item) => ({
+    title: item.title,
+    when: `${formatFriendlyDate(item.date, appState.lang)}, ${formatTime12h(item.time)}`
+  }));
+  showAssistantResponse(matches.length ? 'list' : 'no-results', {
+    items,
+    dateLabel: date ? formatFriendlyDate(date, appState.lang) : ''
+  });
+}
+
 function processVoiceCommand(rawText, token = voiceSessionToken) {
   const cleanText = (rawText || '').trim();
   if (!cleanText || appState.voice.hasProcessedCurrentSession) return;
@@ -719,7 +928,7 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
   render();
 
   clearTimeout(processingTimer);
-  processingTimer = setTimeout(() => {
+  processingTimer = setTimeout(async () => {
     if (token !== voiceSessionToken || appState.screen !== 'voice') return;
 
     if (appState.voice.reminderDraft) {
@@ -733,9 +942,35 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
       return;
     }
 
-    const parsed = parseVoiceCommand(cleanText, appState.lang);
+    const parsed = await recognizeIntent(cleanText, appState.lang, new Date(), {
+      conversationManager: appState.conversation,
+      reminders: store.getReminders(),
+      hasReminderDraft: Boolean(appState.voice.reminderDraft)
+    });
+    if (token !== voiceSessionToken || appState.screen !== 'voice') return;
+    if (
+      ['edit_reminder', 'delete_reminder', 'set_date_time'].includes(parsed.intent) &&
+      parsed.confidence < 0.85
+    ) {
+      appState.conversation.setPendingClarification({
+        intent: parsed.intent,
+        reminderId: parsed.reminderId || null,
+        taskDescription: parsed.taskDescription || '',
+        missingInformation: parsed.missingInformation || ['confirmation']
+      });
+      appState.voice.assistantReply = appState.lang === 'hi'
+        ? 'मैं पूरी तरह निश्चित नहीं हूँ। कृपया रिमाइंडर और बदलाव की पुष्टि करें।'
+        : appState.lang === 'hinglish'
+          ? 'Mujhe poori tarah yakin nahi hai. Kripya reminder aur change confirm karein.'
+          : 'I am not confident enough to change or delete a reminder. Please clarify the reminder and requested action.';
+      appState.voice.micState = 'success';
+      showAssistantMessage(appState.voice.assistantReply);
+      return;
+    }
 
-    if (parsed.intent === 'prepare_message') {
+    const legacyIntent = parsed.legacyIntent || parsed.intent;
+
+    if (legacyIntent === 'prepare_message') {
       const draft = {
         recipient: parsed.recipient,
         message: parsed.message
@@ -750,12 +985,43 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
       return;
     }
 
-    if (parsed.intent === 'create_reminder') {
-      handleParsedReminder(parsed);
+    if (legacyIntent === 'create_reminder') {
+      const missingFields = [];
+      if (!parsed.title && !parsed.taskDescription) missingFields.push('title');
+      if (!parsed.date) missingFields.push('date');
+      if (!parsed.time) missingFields.push('time');
+      handleParsedReminder({
+        ...parsed,
+        title: parsed.title || parsed.taskDescription,
+        missingFields: [...new Set([...missingFields, ...(parsed.missingFields || [])])],
+        language: parsed.language || appState.lang
+      });
       return;
     }
 
-    if (parsed.intent === 'read_aloud') {
+    if (legacyIntent === 'update_reminder') {
+      handleUpdateReminder(parsed);
+      return;
+    }
+
+    if (legacyIntent === 'delete_reminder') {
+      handleDeleteReminder(parsed);
+      return;
+    }
+
+    if (legacyIntent === 'query_reminders') {
+      handleQueryReminders(parsed);
+      return;
+    }
+
+    if (legacyIntent === 'cancel_operation') {
+      resetVoiceState({ preserveTranscript: true });
+      appState.voice.micState = 'success';
+      showAssistantResponse('cancel-confirmed');
+      return;
+    }
+
+    if (legacyIntent === 'read_aloud') {
       if (parsed.text) {
         appState.readAloud.text = parsed.text;
         writeSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, parsed.text);
@@ -764,18 +1030,18 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
       return;
     }
 
-    if (parsed.intent === 'open_reminders') {
+    if (legacyIntent === 'open_reminders') {
       navigateTo('reminders');
       return;
     }
 
-    if (parsed.intent === 'open_help') {
+    if (legacyIntent === 'open_help') {
       appState.help.selectedTopicId = null;
       navigateTo('help', { topicId: null });
       return;
     }
 
-    if (parsed.intent === 'change_language') {
+    if (legacyIntent === 'change_language') {
       setLanguage(parsed.targetLang, { notify: true, speakFeedback: true });
       appState.voice.micState = 'success';
       appState.voice.statusText = t(appState.lang, 'successStatus');
@@ -784,21 +1050,17 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
       return;
     }
 
-    if (parsed.intent === 'answer') {
+    if (legacyIntent === 'answer') {
       appState.voice.micState = 'success';
       appState.voice.statusText = t(appState.lang, 'successStatus');
-      appState.voice.assistantReply = parsed.reply;
-      render();
-      speechPlayer.speak(parsed.reply, { lang: appState.lang });
+      showAssistantResponse('general', { modelReply: parsed.reply });
       return;
     }
 
     appState.voice.micState = 'error';
     appState.voice.statusText = t(appState.lang, 'errorStatus');
-    appState.voice.assistantReply = t(appState.lang, 'unrecognizedResponse');
     appState.voice.showFallback = true;
-    render();
-    speechPlayer.speak(t(appState.lang, 'unrecognizedResponse'), { lang: appState.lang });
+    showAssistantResponse('unsupported');
   }, 450);
 }
 
@@ -1110,30 +1372,58 @@ function renderCurrentScreen() {
         onConfirmSave: () => {
           const d = appState.reminderReview.draft;
           if (!d) return;
-          const check = validateReminderDraft(d, lang);
-          if (!check.valid) {
-            appState.reminderReview.validationError = check.message;
+          const result = createReminderFromDraft({
+            store,
+            draft: { ...d, language: d.language || lang },
+            language: d.language || lang,
+            validate: (draft, ignoreId) => validateReminderDraft(draft, lang, ignoreId)
+          });
+          if (!result.ok && result.reason === 'invalid') {
+            appState.reminderReview.validationError = result.validation.message;
             render();
-            announce(check.message);
+            announce(result.validation.message);
             return;
           }
-          const created = store.addReminder({
-            title: d.title,
-            date: d.date,
-            time: d.time,
-            language: d.language || lang
-          });
-          appState.reminderReview.draft = created;
+          if (!result.ok) {
+            appState.reminderReview.validationError = composeOperationResponse({
+              operation: 'create',
+              confirmed: false,
+              language: lang
+            });
+            render();
+            announce(appState.reminderReview.validationError);
+            presentAssistantResponse(appState.reminderReview.validationError, {
+              language: lang,
+              speak: (text, { lang: speechLang }) => speechPlayer.speak(text, { lang: speechLang })
+            });
+            return;
+          }
+          const saved = result.reminder;
+          appState.conversation.rememberReminderAction('create', saved);
+          appState.reminderReview.draft = saved;
           appState.reminderReview.isSaved = true;
           appState.reminderReview.isEditing = false;
           appState.reminderReview.validationError = '';
           writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
           render();
-          const whenText = `${formatFriendlyDate(created.date, lang)}, ${formatTime12h(created.time)}`;
-          const spoken = t(lang, 'reminderSavedSpoken')
-            .replace('{when}', whenText)
-            .replace('{title}', created.title);
-          speechPlayer.speak(spoken, { lang });
+          const whenText = `${formatFriendlyDate(saved.date, lang)}, ${formatTime12h(saved.time)}`;
+          const confirmation = composeOperationResponse({
+            operation: 'create',
+            confirmed: true,
+            language: lang,
+            title: saved.title,
+            when: whenText
+          });
+          presentAssistantResponse(confirmation, {
+            language: lang,
+            onDisplay: (text) => {
+              if (appState.screen === 'voice') {
+                appState.voice.assistantReply = text;
+                render();
+              }
+            },
+            speak: (text, { lang: speechLang }) => speechPlayer.speak(text, { lang: speechLang })
+          });
         },
         onCancel: () => {
           speechPlayer.stop();
@@ -1173,7 +1463,14 @@ function renderCurrentScreen() {
           if (item) openReminderModal(item);
         },
         onDeleteReminder: (id) => {
-          const deleted = store.deleteReminder(id);
+          const target = store.getReminders().find((item) => item.id === id);
+          if (!target || !window.confirm(t(lang, 'confirmDeleteReminder').replace('{title}', target.title))) return;
+          const result = deleteReminderFromIntent({ store, reminderId: id, confirmed: true });
+          if (!result.ok) {
+            showToast(composeOperationResponse({ operation: 'delete', confirmed: false, language: lang }));
+            return;
+          }
+          const deleted = result.reminder;
           render();
           if (deleted) {
             showToast(t(lang, 'reminderDeletedToast'), {

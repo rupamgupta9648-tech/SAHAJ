@@ -3,6 +3,8 @@
  * Handles English, Hindi (Devanagari), and Hinglish natural utterances.
  */
 
+import { requestAIIntent } from './aiClient.js';
+
 const RECIPIENT_MAP = {
   'बेटी': { en: 'Daughter', hi: 'बेटी', hinglish: 'Daughter (Beti)' },
   'मेरी बेटी': { en: 'Daughter', hi: 'मेरी बेटी', hinglish: 'Daughter (Beti)' },
@@ -131,6 +133,26 @@ function parseTimeFromText(text, now = new Date()) {
     return {
       time24: `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
       matchedFragment: ampmMatch[0],
+      isValid: true
+    };
+  }
+
+  const naturalPeriodMatch = text.match(
+    /\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:in\s+the\s+)?(morning|afternoon|evening|tonight|night)\b/i
+  );
+  if (naturalPeriodMatch) {
+    let hour = Number(naturalPeriodMatch[1]);
+    const minute = Number(naturalPeriodMatch[2] || 0);
+    const period = naturalPeriodMatch[3].toLowerCase();
+    if (hour < 1 || hour > 12 || minute > 59) {
+      return { isValid: false, invalidReason: 'invalid_time', matchedFragment: naturalPeriodMatch[0] };
+    }
+    if (['afternoon', 'evening', 'tonight', 'night'].includes(period) && hour < 12) hour += 12;
+    if (period === 'morning' && hour === 12) hour = 0;
+    return {
+      time24: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      matchedFragment: naturalPeriodMatch[0],
+      hasExplicitPeriod: true,
       isValid: true
     };
   }
@@ -280,6 +302,17 @@ function parseDateFromText(text, now = new Date()) {
     return { dateISO: getLocalDateISO(0, now), hasWord: true, matchedFragment: todayMatch[0], isValid: true };
   }
 
+  const nextWeekMatch = text.match(/\bnext\s+week\b/i);
+  if (nextWeekMatch) {
+    return {
+      dateISO: null,
+      hasWord: true,
+      matchedFragment: nextWeekMatch[0],
+      needsClarification: true,
+      isValid: true
+    };
+  }
+
   // Month + Day or Day + Month: "5 Dec", "Dec 5", "30 November"
   const monthNames = Object.keys(MONTHS).join('|');
   const dmMatch = text.match(new RegExp(`\\b(\\d{1,2})\\s+(${monthNames})\\b`, 'i'));
@@ -312,6 +345,11 @@ function parseDateFromText(text, now = new Date()) {
     if (targetDay !== undefined) {
       let diff = (targetDay - now.getDay() + 7) % 7;
       if (diff === 0) diff = 7;
+      if (new RegExp(`\\bnext\\s+(?:week\\s+)?(?:${weekdayKeys})`, 'i').test(text)) {
+        const daysUntilNextWeek = 7 - now.getDay();
+        diff = daysUntilNextWeek + targetDay;
+        if (diff <= 0) diff += 7;
+      }
       return { dateISO: getLocalDateISO(diff, now), hasWord: true, matchedFragment: weekdayMatch[0], isValid: true };
     }
   }
@@ -473,6 +511,11 @@ export function parseVoiceCommand(rawText, uiLang = 'en', now = new Date()) {
   }
   const lower = text.toLowerCase();
 
+  if (/^(cancel|never\s*mind|nevermind|stop|रद्द|छोड़ो|छोडो|band\s*karo|rehne\s*do)\b/i.test(text) &&
+      !/\b(reminder|रिमाइंडर)\b/i.test(text)) {
+    return { intent: 'cancel_operation' };
+  }
+
   // 1. Language change intent
   if (/(switch|change|speak|talk|use|बदलो|बदलें|बात करो|bolo).*(hindi|हिन्दी|english|अंग्रेजी|hinglish)/i.test(text) ||
       /^(hindi|हिन्दी|english|hinglish)(\s+please)?$/i.test(text)) {
@@ -554,6 +597,37 @@ export function parseVoiceCommand(rawText, uiLang = 'en', now = new Date()) {
   }
 
   // 6. Reminder creation intent
+  if (/^(change|update|edit|set|reschedule|move|badlo|badal|बदल).*(reminder|yaad|याद)|^change\s+that\s+reminder\b/i.test(text)) {
+    const parsedTime = parseTimeFromText(text, now);
+    const parsedDate = parseDateFromText(text, now);
+    return {
+      intent: 'update_reminder',
+      title: cleanReminderTitle(text, [parsedTime?.matchedFragment || '', parsedDate?.matchedFragment || '']),
+      date: parsedDate.hasWord && parsedDate.isValid !== false ? parsedDate.dateISO : null,
+      time: parsedTime && parsedTime.isValid !== false ? parsedTime.time24 : null,
+      needsClarification: Boolean(
+        (parsedTime && parsedTime.isValid === false) ||
+        (parsedDate.hasWord && parsedDate.isValid === false) ||
+        parsedDate.needsClarification
+      )
+    };
+  }
+
+  if (/^(delete|remove|cancel|hata|hatado|मिटा|हट).*(reminder|yaad|याद)|delete.*(just created|last reminder)/i.test(text)) {
+    const title = cleanReminderTitle(text, []);
+    return { intent: 'delete_reminder', title };
+  }
+
+  if (/^(what|show|list|view|search|find|look\s+for|कौन|बताओ|dikhao|dikha|dhoondh|dhundho).*(reminder|reminders|रिमाइंडर)/i.test(text) ||
+      /(reminders do i have|reminders for|reminder.*tomorrow|कल.*रिमाइंडर)/i.test(text)) {
+    const parsedDate = parseDateFromText(text, now);
+    return {
+      intent: 'query_reminders',
+      date: parsedDate.hasWord && parsedDate.isValid !== false ? parsedDate.dateISO : null,
+      dateNeedsClarification: Boolean(parsedDate.needsClarification)
+    };
+  }
+
   if (/(remind|reminder|रिमाइंडर|याद\s*दिला|याद\s*रख|yaad\s*dila|yaad\s*rakh|yaad\s*kara)/i.test(text)) {
     const parsedTime = parseTimeFromText(text, now);
     const parsedDate = parseDateFromText(text, now);
@@ -621,4 +695,233 @@ export function parseVoiceCommand(rawText, uiLang = 'en', now = new Date()) {
   }
 
   return { intent: 'unknown', rawText: text };
+}
+
+const LEGACY_INTENT_MAP = {
+  create_reminder: 'create_reminder',
+  edit_reminder: 'update_reminder',
+  update_reminder: 'update_reminder',
+  delete_reminder: 'delete_reminder',
+  search_reminders: 'query_reminders',
+  list_reminders: 'query_reminders',
+  query_reminders: 'query_reminders',
+  set_date_time: 'update_reminder',
+  cancel_operation: 'cancel_operation',
+  general_conversation: 'answer',
+  answer: 'answer',
+  prepare_message: 'prepare_message',
+  read_aloud: 'read_aloud',
+  open_reminders: 'open_reminders',
+  open_help: 'open_help',
+  change_language: 'change_language',
+  unknown: 'unknown',
+  empty: 'unknown'
+};
+
+function getRuleIntentType(parsed, text) {
+  if (parsed.intent === 'update_reminder') {
+    return parsed.date || parsed.time ? 'set_date_time' : 'edit_reminder';
+  }
+  if (parsed.intent === 'query_reminders' || parsed.intent === 'open_reminders') {
+    return /\b(search|find|look\s+for|where\s+is|dhoondh|dhundho)\b/i.test(text)
+      ? 'search_reminders'
+      : 'list_reminders';
+  }
+  if (parsed.intent === 'answer') return 'general_conversation';
+  return parsed.intent;
+}
+
+function getTaskDescription(parsed, text, intent) {
+  if (parsed.taskDescription) return parsed.taskDescription;
+  if (parsed.title && intent === 'create_reminder') return parsed.title;
+  if (
+    intent === 'edit_reminder' ||
+    intent === 'delete_reminder' ||
+    intent === 'search_reminders' ||
+    intent === 'set_date_time'
+  ) {
+    const match = text.match(
+      /\b(?:reminder|task)\s+(?:for|about|called|to)?\s*(.+?)(?=\s+(?:to|at|on|tomorrow|today)\b|[?.!,]|$)/i
+    );
+    return match?.[1]?.trim() || '';
+  }
+  return '';
+}
+
+function getMissingInformation(intent, parsed, taskDescription, reminderId) {
+  const missing = [];
+  if (intent === 'create_reminder') {
+    if (!taskDescription) missing.push('taskDescription');
+    if (!parsed.date) missing.push('date');
+    if (!parsed.time) missing.push('time');
+  }
+  if (['edit_reminder', 'delete_reminder', 'set_date_time'].includes(intent) && !reminderId && !taskDescription) {
+    missing.push('reminderId');
+  }
+  if (intent === 'set_date_time') {
+    if (!parsed.date && !parsed.time) missing.push('date or time');
+  }
+  return missing;
+}
+
+function buildRuleIntent(text, uiLang, now, options = {}) {
+  let parsed = parseVoiceCommand(text, uiLang, now);
+  const recentReminder = options.conversationManager?.getLastReminder(options.reminders || []);
+  const lastReminderId = options.lastReminderId || recentReminder?.id;
+  const recentLists = options.conversationManager?.getLastListedReminderIds() || [];
+  if (
+    parsed.intent === 'unknown' &&
+    (recentLists.length || recentReminder) &&
+    /\b(what\s+(else|other)|anything\s+else|aur\s+kaun|aur\s+kya|baaki)\b/i.test(text)
+  ) {
+    const parsedDate = parseDateFromText(text, now);
+    parsed = {
+      intent: 'query_reminders',
+      date: parsedDate.hasWord && parsedDate.isValid !== false ? parsedDate.dateISO : null,
+      dateNeedsClarification: Boolean(parsedDate.needsClarification),
+      title: '',
+      missingFields: []
+    };
+  }
+  if (
+    parsed.intent === 'unknown' &&
+    lastReminderId &&
+    /^(?:change|edit|update|move|set|make|it\b|that\b|actually\b|no\b|instead\b|same\b|at\b|on\b|for\b|tomorrow|today|tonight|kal|aaj|parso|parson|subah|shaam|sham|raat|\d)/i.test(text)
+  ) {
+    const parsedTime = parseTimeFromText(text, now);
+    const parsedDate = parseDateFromText(text, now);
+    if (parsedTime?.isValid !== false && (parsedTime?.time24 || parsedDate.dateISO)) {
+      parsed = {
+        intent: 'update_reminder',
+        date: parsedDate.hasWord && parsedDate.isValid !== false ? parsedDate.dateISO : null,
+        time: parsedTime?.time24 || null,
+        title: '',
+        missingFields: []
+      };
+    }
+  }
+  if (['open_reminders', 'query_reminders'].includes(parsed.intent) && !parsed.date) {
+    const parsedDate = parseDateFromText(text, now);
+    if (parsedDate.hasWord && parsedDate.isValid !== false) parsed.date = parsedDate.dateISO;
+  }
+  const intent = getRuleIntentType(parsed, text);
+  const contextualReference = /\b(that|it|this|last|just created|same)\b|(?:us|wo|wahi)\b/i.test(text);
+  const reminderId = parsed.reminderId ||
+    (contextualReference && typeof options.lastReminderId === 'string' ? options.lastReminderId : null);
+  const taskDescription = getTaskDescription(parsed, text, intent);
+  const missingInformation = getMissingInformation(intent, parsed, taskDescription, reminderId);
+  const confidence = intent === 'unknown' ? 0.55 : intent === 'general_conversation' ? 0.9 : 0.92;
+
+  return {
+    ...parsed,
+    intent,
+    legacyIntent: LEGACY_INTENT_MAP[intent] || 'unknown',
+    action: {
+      create_reminder: 'create',
+      edit_reminder: 'edit',
+      delete_reminder: 'delete',
+      search_reminders: 'search',
+      list_reminders: 'list',
+      set_date_time: 'set_date_time',
+      cancel_operation: 'cancel',
+      general_conversation: 'conversation'
+    }[intent] || intent,
+    taskDescription,
+    reminderId,
+    confidence,
+    missingInformation,
+    missingFields: parsed.missingFields || [],
+    needsClarification: missingInformation.length > 0 || Boolean(parsed.needsClarification),
+    rawText: text
+  };
+}
+
+function normalizeAIResult(aiResult, rawText, fallbackLang, now, options) {
+  const intentAliases = {
+    update_reminder: aiResult.action === 'set_date_time' ? 'set_date_time' : 'edit_reminder',
+    query_reminders: aiResult.action === 'search' ? 'search_reminders' : 'list_reminders',
+    answer: 'general_conversation'
+  };
+  const intent = intentAliases[aiResult.intent] || aiResult.intent;
+  const contextualReference = /\b(that|it|this|last|just created|same)\b|(?:us|wo|wahi)\b/i.test(rawText);
+  const reminderId = aiResult.reminderId ||
+    (contextualReference && typeof options.lastReminderId === 'string' ? options.lastReminderId : null);
+  const taskDescription = aiResult.taskDescription || aiResult.title || '';
+  const ruleParsed = parseVoiceCommand(rawText, fallbackLang, now);
+  const parsed = {
+    ...ruleParsed,
+    ...aiResult,
+    intent,
+    legacyIntent: LEGACY_INTENT_MAP[intent] || 'unknown',
+    taskDescription,
+    title: aiResult.title || taskDescription,
+    reminderId,
+    missingFields: Array.isArray(aiResult.missingInformation)
+      ? aiResult.missingInformation.filter((field) => ['title', 'date', 'time'].includes(field))
+      : [],
+    needsClarification: aiResult.missingInformation.length > 0,
+    rawText
+  };
+  parsed.missingInformation = getMissingInformation(intent, parsed, taskDescription, reminderId)
+    .concat(aiResult.missingInformation.filter((field) => !['taskDescription', 'date', 'time', 'reminderId'].includes(field)));
+  parsed.needsClarification ||= parsed.missingInformation.length > 0;
+  if (intent === 'create_reminder') {
+    parsed.missingFields = [...new Set([
+      ...(parsed.missingFields || []),
+      ...parsed.missingInformation
+        .map((field) => ({ taskDescription: 'title', date: 'date', time: 'time' })[field])
+        .filter(Boolean)
+    ])];
+    parsed.needsClarification = parsed.missingFields.length > 0;
+    parsed.language = parsed.language || fallbackLang;
+  }
+  return parsed;
+}
+
+export async function recognizeIntent(rawText, uiLang = 'en', now = new Date(), options = {}) {
+  const text = String(rawText || '').trim();
+  const recentReminder = options.conversationManager?.getLastReminder(options.reminders || []);
+  const recognitionOptions = {
+    ...options,
+    lastReminderId: options.lastReminderId || recentReminder?.id || null
+  };
+  const fallback = buildRuleIntent(text, uiLang, now, recognitionOptions);
+  if (!text) return fallback;
+
+  const response = await requestAIIntent({
+    text,
+    language: uiLang,
+    now,
+    endpoint: options.endpoint,
+    fetchImpl: options.fetchImpl,
+    timeoutMs: options.timeoutMs,
+    context: {
+      hasLastReminder: Boolean(
+        options.lastReminderId ||
+        options.conversationManager?.getLastReminder(options.reminders || [])
+      ),
+      lastOperation: options.lastOperation || null,
+      hasReminderDraft: Boolean(options.hasReminderDraft)
+    }
+  });
+  const parsed = response
+    ? normalizeAIResult(response, text, uiLang, now, recognitionOptions)
+    : fallback;
+
+  const normalized = options.conversationManager
+    ? options.conversationManager.resolveFollowUp({
+      text,
+      parsed,
+      reminders: recognitionOptions.reminders || [],
+      now
+    })
+    : parsed;
+  if (['edit_reminder', 'delete_reminder', 'set_date_time'].includes(normalized.intent) &&
+      normalized.confidence < 0.85) {
+    normalized.needsClarification = true;
+    if (!normalized.missingInformation.includes('confirmation')) {
+      normalized.missingInformation.push('confirmation');
+    }
+  }
+  return normalized;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReminderClarification, parseVoiceCommand } from '../js/intentParser.js';
+import { parseReminderClarification, parseVoiceCommand, recognizeIntent } from '../js/intentParser.js';
 import {
   createStore,
   findDueReminders,
@@ -11,6 +11,14 @@ import {
 } from '../js/store.js';
 import { splitTextIntoChunks } from '../js/speech.js';
 import { getReminderValidationMessage } from '../js/utils.js';
+import { normalizeAIIntent, requestAIIntent } from '../js/aiClient.js';
+import { ConversationManager } from '../js/conversationManager.js';
+import {
+  createReminderFromDraft,
+  deleteReminderFromIntent,
+  findReminderMatches,
+  updateReminderFromIntent
+} from '../js/reminderOperations.js';
 import { renderWelcomeScreen } from '../js/screens/welcome.js';
 import { renderLanguageScreen } from '../js/screens/language.js';
 import { renderHomeScreen } from '../js/screens/home.js';
@@ -22,6 +30,146 @@ import { renderReadAloudScreen } from '../js/screens/readAloud.js';
 import { renderHelpScreen } from '../js/screens/help.js';
 
 const FIXED_NOW = new Date(2026, 10, 28, 10, 30, 0); // 2026-11-28 10:30 AM
+
+test('conversation manager resolves follow-ups only against current reminder records', () => {
+  let timestamp = 1000;
+  const conversation = new ConversationManager({ ttlMs: 60_000, now: () => timestamp });
+  const rahul = { id: 'r-rahul', title: 'Call Rahul', date: '2026-11-29', time: '17:00' };
+  const dentist = { id: 'r-dentist', title: 'Dentist', date: '2026-11-29', time: '10:00' };
+
+  conversation.rememberReminderAction('create', rahul);
+  const changed = conversation.resolveFollowUp({
+    text: 'Change it to 6 PM',
+    parsed: { intent: 'set_date_time', time: '18:00', confidence: 0.96 },
+    reminders: [rahul, dentist],
+    now: FIXED_NOW
+  });
+  assert.equal(changed.reminderId, 'r-rahul');
+  assert.equal(changed.taskDescription, 'Call Rahul');
+  assert.equal(changed.time, '18:00');
+
+  const noLongerExists = conversation.resolveReminder({
+    reference: 'delete that reminder',
+    reminders: [dentist]
+  });
+  assert.equal(noLongerExists.status, 'missing');
+});
+
+test('conversation manager reports ambiguous reminder references instead of guessing', () => {
+  const conversation = new ConversationManager();
+  const reminders = [
+    { id: 'r1', title: 'Call Rahul', date: '2026-11-29', time: '17:00' },
+    { id: 'r2', title: 'Call Rahul', date: '2026-11-30', time: '18:00' }
+  ];
+  const result = conversation.resolveReminder({
+    taskDescription: 'Call Rahul',
+    reminders
+  });
+  assert.equal(result.status, 'ambiguous');
+  assert.equal(result.reminder, null);
+  assert.equal(result.candidates.length, 2);
+});
+
+test('conversation manager expires old references and pending clarifications', () => {
+  let timestamp = 1000;
+  const conversation = new ConversationManager({ ttlMs: 500, now: () => timestamp });
+  const reminder = { id: 'r1', title: 'Walk', date: '2026-11-29', time: '08:00' };
+  conversation.rememberReminderAction('create', reminder);
+  conversation.setPendingClarification({
+    intent: 'edit_reminder',
+    reminderId: reminder.id,
+    taskDescription: reminder.title,
+    missingInformation: ['time']
+  });
+
+  timestamp += 501;
+  assert.equal(conversation.getLastReminder([reminder]), null);
+  assert.equal(conversation.pendingClarification, null);
+  assert.equal(
+    conversation.resolveReminder({ reference: 'change it', reminders: [reminder] }).status,
+    'missing'
+  );
+});
+
+test('conversation manager supports correction clarifications and "what else" list context', () => {
+  const conversation = new ConversationManager();
+  const rahul = { id: 'r-rahul', title: 'Call Rahul', date: '2026-11-29', time: '17:00' };
+  const dentist = { id: 'r-dentist', title: 'Dentist', date: '2026-11-29', time: '10:00' };
+  conversation.rememberReminderAction('create', rahul);
+  conversation.setPendingClarification({
+    intent: 'edit_reminder',
+    reminderId: rahul.id,
+    taskDescription: rahul.title,
+    missingInformation: ['date or time']
+  });
+
+  const corrected = conversation.resolveFollowUp({
+    text: 'Actually 6 PM',
+    parsed: { intent: 'general_conversation', confidence: 0.9 },
+    reminders: [rahul, dentist],
+    now: FIXED_NOW
+  });
+  assert.equal(corrected.intent, 'edit_reminder');
+  assert.equal(corrected.reminderId, rahul.id);
+  assert.equal(corrected.time, '18:00');
+  assert.equal(conversation.pendingClarification, null);
+
+  conversation.setPendingClarification({
+    intent: 'edit_reminder',
+    reminderId: rahul.id,
+    taskDescription: rahul.title,
+    missingInformation: ['time']
+  });
+  const parsedCorrection = conversation.resolveFollowUp({
+    text: 'Actually 7 PM',
+    parsed: { intent: 'set_date_time', time: '19:00', confidence: 0.95 },
+    reminders: [rahul, dentist],
+    now: FIXED_NOW
+  });
+  assert.equal(parsedCorrection.reminderId, rahul.id);
+  assert.equal(parsedCorrection.time, '19:00');
+  assert.equal(conversation.pendingClarification, null);
+
+  conversation.rememberReminderList([rahul], { date: rahul.date });
+  const otherList = conversation.resolveFollowUp({
+    text: 'What else do I have tomorrow?',
+    parsed: { intent: 'list_reminders', date: '2026-11-29' },
+    reminders: [rahul, dentist],
+    now: FIXED_NOW
+  });
+  assert.deepEqual(otherList.excludeReminderIds, [rahul.id]);
+});
+
+test('recognizeIntent resolves multi-turn edits and relative reminder queries without AI', async () => {
+  const conversation = new ConversationManager();
+  const rahul = { id: 'r-rahul', title: 'Call Rahul', date: '2026-11-29', time: '17:00' };
+  const dentist = { id: 'r-dentist', title: 'Dentist', date: '2026-11-29', time: '10:00' };
+  const reminders = [rahul, dentist];
+  conversation.rememberReminderAction('create', rahul);
+  const noAI = async () => {
+    throw new Error('test rule fallback');
+  };
+
+  const edit = await recognizeIntent('Change it to 6 PM', 'en', FIXED_NOW, {
+    conversationManager: conversation,
+    reminders,
+    fetchImpl: noAI
+  });
+  assert.equal(edit.legacyIntent, 'update_reminder');
+  assert.equal(edit.reminderId, rahul.id);
+  assert.equal(edit.time, '18:00');
+  assert.equal(edit.date, rahul.date);
+
+  conversation.rememberReminderList([rahul], { date: rahul.date });
+  const other = await recognizeIntent('What else do I have tomorrow?', 'en', FIXED_NOW, {
+    conversationManager: conversation,
+    reminders,
+    fetchImpl: noAI
+  });
+  assert.equal(other.legacyIntent, 'query_reminders');
+  assert.equal(other.date, '2026-11-29');
+  assert.deepEqual(other.excludeReminderIds, [rahul.id]);
+});
 
 test('parses Hindi voice message command accurately', () => {
   const res = parseVoiceCommand('मेरी बेटी को मैसेज भेजो कि मैं शाम को घर आ जाऊंगी।', 'en', FIXED_NOW);
@@ -50,6 +198,184 @@ test('parses English reminder with time and date', () => {
   assert.equal(res.title, 'Take medicine');
   assert.equal(res.date, '2026-11-28');
   assert.equal(res.time, '20:00');
+});
+
+test('recognizes conversational reminder update, delete, and query commands', () => {
+  assert.equal(parseVoiceCommand('Change that reminder to 6 PM', 'en', FIXED_NOW).intent, 'update_reminder');
+  assert.equal(parseVoiceCommand('Delete the reminder I just created', 'en', FIXED_NOW).intent, 'delete_reminder');
+  assert.equal(parseVoiceCommand('What reminders do I have tomorrow?', 'en', FIXED_NOW).intent, 'query_reminders');
+});
+
+test('rule-based structured recognition covers every requested intent', async () => {
+  const cases = [
+    ['Remind me to call Rahul tomorrow at 5 PM', 'create_reminder', 'create'],
+    ['Edit the reminder for dentist', 'edit_reminder', 'edit'],
+    ['Delete reminder walk', 'delete_reminder', 'delete'],
+    ['Find reminders for walk', 'search_reminders', 'search'],
+    ['List my reminders', 'list_reminders', 'list'],
+    ['Set reminder for walk to tomorrow at 5 PM', 'set_date_time', 'set_date_time'],
+    ['Cancel that', 'cancel_operation', 'cancel'],
+    ['Hello there', 'general_conversation', 'conversation'],
+    ['Turn on the moon', 'unknown', 'unknown']
+  ];
+
+  for (const [command, intent, action] of cases) {
+    const result = await recognizeIntent(command, 'en', FIXED_NOW, {
+      fetchImpl: async () => {
+        throw new Error('AI unavailable; verify the rule fallback');
+      }
+    });
+    assert.equal(result.intent, intent, command);
+    assert.equal(result.action, action, command);
+    assert.equal(typeof result.taskDescription, 'string', command);
+    assert.equal(typeof result.confidence, 'number', command);
+    assert.ok(Array.isArray(result.missingInformation), command);
+  }
+});
+
+test('AI structured recognition handles informal input and preserves all result fields', async () => {
+  const response = {
+    intent: 'create_reminder',
+    action: 'create',
+    taskDescription: 'call Rahul',
+    title: 'Call Rahul',
+    date: '2026-11-29',
+    time: '17:00',
+    reminderId: null,
+    confidence: 0.97,
+    missingInformation: [],
+    recipient: '',
+    message: '',
+    text: '',
+    targetLang: null,
+    reply: ''
+  };
+  let sent;
+  const result = await recognizeIntent('Remind me to cal Rahul tmrw at 5', 'en', FIXED_NOW, {
+    fetchImpl: async (_url, request) => {
+      sent = JSON.parse(request.body);
+      return { ok: true, json: async () => response };
+    }
+  });
+
+  assert.equal(result.intent, 'create_reminder');
+  assert.equal(result.action, 'create');
+  assert.equal(result.taskDescription, 'call Rahul');
+  assert.equal(result.date, '2026-11-29');
+  assert.equal(result.time, '17:00');
+  assert.equal(result.confidence, 0.97);
+  assert.deepEqual(result.missingInformation, []);
+  assert.equal(sent.text, 'Remind me to cal Rahul tmrw at 5');
+});
+
+test('AI results normalize every supported intent and action', async () => {
+  const cases = [
+    ['create_reminder', 'create'],
+    ['edit_reminder', 'edit'],
+    ['delete_reminder', 'delete'],
+    ['search_reminders', 'search'],
+    ['list_reminders', 'list'],
+    ['set_date_time', 'set_date_time'],
+    ['cancel_operation', 'cancel'],
+    ['general_conversation', 'conversation'],
+    ['unknown', 'unknown']
+  ];
+
+  for (const [intent, action] of cases) {
+    const result = await recognizeIntent('An informal spoken command', 'hinglish', FIXED_NOW, {
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          intent,
+          action,
+          taskDescription: intent === 'create_reminder' ? 'call Rahul' : '',
+          title: '',
+          date: null,
+          time: null,
+          reminderId: null,
+          confidence: 0.96,
+          missingInformation: [],
+          recipient: '',
+          message: '',
+          text: '',
+          targetLang: null,
+          reply: ''
+        })
+      })
+    });
+    assert.equal(result.intent, intent);
+    assert.equal(result.action, action);
+    assert.equal(result.confidence, 0.96);
+    assert.ok(Object.hasOwn(result, 'legacyIntent'));
+  }
+});
+
+test('uncertain AI destructive intent requests clarification and does not gain a target ID', async () => {
+  let sentContext;
+  const result = await recognizeIntent('Delete one of those reminders', 'en', FIXED_NOW, {
+    lastReminderId: 'private-local-id',
+    fetchImpl: async (_url, request) => {
+      sentContext = JSON.parse(request.body).context;
+      return ({
+      ok: true,
+      json: async () => ({
+        intent: 'delete_reminder',
+        action: 'delete',
+        taskDescription: '',
+        title: '',
+        date: null,
+        time: null,
+        reminderId: null,
+        confidence: 0.42,
+        missingInformation: ['reminderId'],
+        recipient: '',
+        message: '',
+        text: '',
+        targetLang: null,
+        reply: ''
+      })
+      });
+    }
+  });
+
+  assert.equal(result.intent, 'delete_reminder');
+  assert.equal(result.reminderId, null);
+  assert.equal(result.needsClarification, true);
+  assert.ok(result.missingInformation.includes('confirmation'));
+  assert.equal(Object.hasOwn(sentContext, 'lastReminderId'), false);
+});
+
+test('normalizes AI intent responses and falls back on API failure', async () => {
+  assert.equal(normalizeAIIntent({ intent: 'nonsense' }), null);
+  assert.equal(normalizeAIIntent({ intent: 'update_reminder', time: '18:00' }).time, '18:00');
+
+  let endpoint;
+  const unavailable = await requestAIIntent({
+    text: 'Change that reminder to 6 PM',
+    fetchImpl: async (url) => {
+      endpoint = url;
+      throw new Error('network unavailable');
+    }
+  });
+  assert.equal(endpoint, '/api/ai/chat');
+  assert.equal(unavailable, null);
+
+  const invalidResponse = await requestAIIntent({
+    text: 'Delete the reminder I just created',
+    fetchImpl: async () => ({ ok: true, json: async () => ({ intent: 'nonsense' }) })
+  });
+  assert.equal(invalidResponse, null);
+
+  const aiResponse = await requestAIIntent({
+    text: 'What reminders do I have tomorrow?',
+    language: 'en',
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ intent: 'query_reminders', date: '2026-11-29' })
+    })
+  });
+  assert.equal(aiResponse.intent, 'query_reminders');
+  assert.equal(aiResponse.date, '2026-11-29');
 });
 
 test('parses Hindi reminder with night time and today', () => {
@@ -297,4 +623,130 @@ test('renders reminder review screen and validation messages across all 3 langua
     assert.ok(getReminderValidationMessage(lang, 'past_datetime').length > 0);
     assert.ok(getReminderValidationMessage(lang, 'duplicate').length > 0);
   }
+});
+
+test('rule parser resolves next-week dates and natural period times', () => {
+  const parsedNextMonday = parseVoiceCommand('Remind me to call Rahul next Monday at 5 in the evening', 'en', FIXED_NOW);
+  assert.equal(parsedNextMonday.date, '2026-11-30');
+  assert.equal(parsedNextMonday.time, '17:00');
+
+  const parsedNextWeek = parseVoiceCommand('Remind me to take medicine next week at noon', 'en', FIXED_NOW);
+  assert.equal(parsedNextWeek.date, null);
+  assert.equal(parsedNextWeek.time, '12:00');
+  assert.ok(parsedNextWeek.missingFields.includes('date'));
+
+  const queriedNextWeek = parseVoiceCommand('What reminders do I have next week?', 'en', FIXED_NOW);
+  assert.equal(queriedNextWeek.date, null);
+  assert.equal(queriedNextWeek.dateNeedsClarification, true);
+});
+
+test('delete follow-up requires explicit confirmation and supports cancellation', () => {
+  const reminder = { id: 'r1', title: 'Call Rahul', date: '2099-11-29', time: '17:00' };
+  const conversation = new ConversationManager();
+  conversation.setPendingClarification({
+    intent: 'delete_reminder',
+    reminderId: reminder.id,
+    taskDescription: reminder.title,
+    missingInformation: ['confirmation']
+  });
+
+  const confirmed = conversation.resolveFollowUp({
+    text: 'yes',
+    parsed: { intent: 'general_conversation', confidence: 0.6 },
+    reminders: [reminder]
+  });
+  assert.equal(confirmed.intent, 'delete_reminder');
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(confirmed.reminderId, reminder.id);
+
+  conversation.setPendingClarification({
+    intent: 'delete_reminder',
+    reminderId: reminder.id,
+    taskDescription: reminder.title,
+    missingInformation: ['confirmation']
+  });
+  const cancelled = conversation.resolveFollowUp({
+    text: 'no',
+    parsed: { intent: 'general_conversation', confidence: 0.6 },
+    reminders: [reminder]
+  });
+  assert.equal(cancelled.intent, 'cancel_operation');
+  assert.equal(conversation.pendingClarification, null);
+});
+
+test('create, update, query, duplicate guard, and confirmed delete use the reminder store workflow', async () => {
+  const store = createStore({
+    values: new Map(),
+    getItem(key) { return this.values.get(key) || null; },
+    setItem(key, value) { this.values.set(key, String(value)); },
+    removeItem(key) { this.values.delete(key); }
+  });
+  const now = new Date(2026, 0, 1);
+  const validate = (draft, ignoreId = null) => validateReminderInput(draft, {
+    existingReminders: store.getReminders(),
+    ignoreId,
+    now
+  });
+  const draft = { title: 'Call Rahul', date: '2027-01-02', time: '17:00' };
+
+  const created = createReminderFromDraft({ store, draft, language: 'en', validate });
+  assert.equal(created.ok, true);
+  assert.equal(store.getReminders().length, 1);
+  assert.equal(createReminderFromDraft({ store, draft, language: 'en', validate }).ok, false);
+
+  const updated = updateReminderFromIntent({
+    store,
+    target: created.reminder,
+    patch: { time: '18:00' },
+    validate
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.reminder.time, '18:00');
+  assert.deepEqual(findReminderMatches(store.getReminders(), {
+    date: '2027-01-02',
+    taskDescription: 'Rahul'
+  }).map((item) => item.id), [created.reminder.id]);
+
+  const second = createReminderFromDraft({
+    store,
+    draft: { ...draft, title: 'Call Rahul', time: '19:00' },
+    language: 'en',
+    validate
+  });
+  assert.equal(second.ok, true);
+  const conflictingEdit = updateReminderFromIntent({
+    store,
+    target: created.reminder,
+    patch: { time: '19:00' },
+    validate
+  });
+  assert.equal(conflictingEdit.ok, false);
+  assert.equal(conflictingEdit.validation.errorCode, 'duplicate');
+  assert.equal(store.getReminders().find((item) => item.id === created.reminder.id).time, '18:00');
+
+  assert.equal(deleteReminderFromIntent({
+    store,
+    reminderId: created.reminder.id
+  }).reason, 'confirmation_required');
+  assert.equal(store.getReminders().length, 2);
+  const conversation = new ConversationManager();
+  conversation.setPendingClarification({
+    intent: 'delete_reminder',
+    reminderId: created.reminder.id,
+    taskDescription: created.reminder.title,
+    missingInformation: ['confirmation']
+  });
+  const confirmation = await recognizeIntent('yes', 'en', now, {
+    conversationManager: conversation,
+    reminders: store.getReminders(),
+    fetchImpl: async () => ({ ok: false })
+  });
+  assert.equal(confirmation.intent, 'delete_reminder');
+  assert.equal(confirmation.confirmed, true);
+  assert.equal(deleteReminderFromIntent({
+    store,
+    reminderId: created.reminder.id,
+    confirmed: confirmation.confirmed
+  }).ok, true);
+  assert.equal(store.getReminders().length, 1);
 });
