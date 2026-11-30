@@ -41,7 +41,11 @@ test('health endpoint reports configured status without exposing secrets', async
   await withServer(app, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/health`);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: 'ok', aiConfigured: false });
+    assert.deepEqual(await response.json(), {
+      status: 'ok',
+      aiConfigured: false,
+      messagingConfigured: false
+    });
   });
 });
 

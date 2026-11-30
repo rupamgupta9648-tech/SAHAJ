@@ -15,6 +15,7 @@ import {
   voiceRecognizer
 } from './speech.js';
 import { parseReminderClarification, recognizeIntent } from './intentParser.js';
+import { getMessageStatus, sendMessage } from './messagingClient.js';
 import { ConversationManager } from './conversationManager.js';
 import {
   createReminderFromDraft,
@@ -78,6 +79,65 @@ function writeSessionJSON(key, value) {
   }
 }
 
+function createMessageIdempotencyKey() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
+    const random = Math.floor(Math.random() * 16);
+    return (character === 'x' ? random : (random & 0x3) | 0x8).toString(16);
+  });
+}
+
+function localizedMessageError(lang, error) {
+  if (error?.name === 'TypeError' || error?.name === 'AbortError') {
+    return t(lang, 'messageErrorOutcomeUnknown');
+  }
+  const key = error?.message;
+  const translations = {
+    messaging_not_configured: 'messageErrorNotConfigured',
+    recipient_not_allowed: 'messageErrorRecipientNotAllowed',
+    recipient_consent_required: 'messageErrorConsentRequired',
+    invalid_recipient: 'messageErrorInvalidRecipient',
+    invalid_message: 'messageErrorInvalidMessage',
+    invalid_channel: 'messageErrorInvalidChannel',
+    rate_limited: 'messageErrorRateLimited',
+    messaging_provider_rate_limited: 'messageErrorRateLimited',
+    messaging_provider_rejected: 'messageErrorProviderRejected',
+    message_outcome_unknown: 'messageErrorOutcomeUnknown',
+    messaging_provider_unavailable: 'messageErrorOutcomeUnknown',
+    messaging_provider_invalid_response: 'messageErrorOutcomeUnknown',
+    idempotency_conflict: 'messageErrorDuplicate',
+    message_in_progress: 'messageErrorInProgress',
+    network_unavailable: 'messageErrorNetwork'
+  };
+  return t(lang, translations[key] || 'messageErrorGeneric');
+}
+
+function pollMessageStatus(messageId, attempt = 0) {
+  if (attempt >= 12 || appState.screen !== 'message-review' ||
+      appState.messageReview.messageId !== messageId) return;
+  clearTimeout(messageStatusPollTimer);
+  messageStatusPollTimer = setTimeout(async () => {
+    if (appState.screen !== 'message-review' ||
+        appState.messageReview.messageId !== messageId) return;
+    try {
+      const result = await getMessageStatus(messageId);
+      if (appState.screen !== 'message-review' ||
+          appState.messageReview.messageId !== messageId) return;
+      appState.messageReview.messageStatus = result.status;
+      render();
+      if (result.status === 'pending' || result.status === 'sent') {
+        pollMessageStatus(messageId, attempt + 1);
+      }
+    } catch (error) {
+      if (error?.status !== 404 && attempt + 1 < 12) {
+        pollMessageStatus(messageId, attempt + 1);
+      }
+    }
+  }, 2000);
+}
+
 function parseHashRoute(hash) {
   const cleaned = String(hash || '').replace(/^#\/?/, '').trim();
   if (!cleaned) return null;
@@ -104,6 +164,7 @@ function buildHash(screen, topicId = null) {
 const initialDraft = readSessionJSON(SESSION_KEYS.DRAFT, null);
 const initialReminderDraft = readSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
 const initialReadText = readSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, '');
+let messageStatusPollTimer = null;
 
 const appState = {
   lang: store.getLanguage(),
@@ -128,7 +189,15 @@ const appState = {
   messageReview: {
     draft: initialDraft,
     isEditing: false,
-    isSent: false
+    isSent: false,
+    isSending: false,
+    recipientConsentConfirmed: false,
+    messageStatus: null,
+    messageError: '',
+    messageId: null,
+    idempotencyKey: initialDraft?.idempotencyKey || null,
+    messageOutcomeUnknown: initialDraft?.messageOutcomeUnknown === true,
+    messageRetryable: initialDraft?.messageRetryable === true
   },
 
   // Reminder review state
@@ -973,12 +1042,22 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
     if (legacyIntent === 'prepare_message') {
       const draft = {
         recipient: parsed.recipient,
+        recipientPhone: '',
+        channel: 'sms',
         message: parsed.message
       };
       appState.messageReview = {
         draft,
         isEditing: false,
-        isSent: false
+        isSent: false,
+        isSending: false,
+        recipientConsentConfirmed: false,
+        messageStatus: null,
+        messageError: '',
+        messageId: null,
+        idempotencyKey: null,
+        messageOutcomeUnknown: false,
+        messageRetryable: false
       };
       writeSessionJSON(SESSION_KEYS.DRAFT, draft);
       navigateTo('message-review');
@@ -1264,7 +1343,14 @@ function renderCurrentScreen() {
         draft: appState.messageReview.draft,
         isEditing: appState.messageReview.isEditing,
         isSent: appState.messageReview.isSent,
+        isSending: appState.messageReview.isSending,
+        recipientConsentConfirmed: appState.messageReview.recipientConsentConfirmed,
+        messageOutcomeUnknown: appState.messageReview.messageOutcomeUnknown,
+        messageRetryable: appState.messageReview.messageRetryable,
+        messageStatus: appState.messageReview.messageStatus,
+        messageError: appState.messageReview.messageError,
         onBack: () => {
+          if (appState.messageReview.isSending) return;
           speechPlayer.stop();
           if (appState.previousScreen === 'voice' && window.history.length > 1) {
             window.history.back();
@@ -1273,13 +1359,23 @@ function renderCurrentScreen() {
           }
         },
         onToggleEdit: (editing) => {
+          if (appState.messageReview.isSending || appState.messageReview.messageOutcomeUnknown) return;
           appState.messageReview.isEditing = editing;
           render();
         },
         onSaveEdit: (updatedDraft) => {
           appState.messageReview.draft = updatedDraft;
           appState.messageReview.isEditing = false;
+          appState.messageReview.messageError = '';
+          appState.messageReview.idempotencyKey = null;
+          appState.messageReview.messageRetryable = false;
+          appState.messageReview.recipientConsentConfirmed = false;
+          appState.messageReview.messageOutcomeUnknown = false;
           writeSessionJSON(SESSION_KEYS.DRAFT, updatedDraft);
+          render();
+        },
+        onRecipientConsentChange: (confirmed) => {
+          appState.messageReview.recipientConsentConfirmed = confirmed;
           render();
         },
         onListen: () => {
@@ -1288,29 +1384,104 @@ function renderCurrentScreen() {
             speechPlayer.speak(`${d.recipient}: ${d.message}`, { lang });
           }
         },
-        onSendConfirm: () => {
+        onSendConfirm: async () => {
           const d = appState.messageReview.draft;
-          if (!d) return;
-          store.recordSimulatedMessage(d);
-          appState.messageReview.isSent = true;
-          writeSessionJSON(SESSION_KEYS.DRAFT, null);
+          if (!d || appState.messageReview.isSending || appState.messageReview.messageOutcomeUnknown) return;
+          if (!appState.messageReview.recipientConsentConfirmed) {
+            appState.messageReview.messageError = t(lang, 'messageErrorConsentRequired');
+            render();
+            return;
+          }
+          if (!/^\+[1-9]\d{7,14}$/.test(d.recipientPhone || '')) {
+            appState.messageReview.messageError = t(lang, 'messageErrorInvalidRecipient');
+            render();
+            return;
+          }
+          appState.messageReview.isSending = true;
+          appState.messageReview.messageError = '';
+          appState.messageReview.idempotencyKey ||= createMessageIdempotencyKey();
+          appState.messageReview.messageRetryable = false;
+          writeSessionJSON(SESSION_KEYS.DRAFT, {
+            ...d,
+            idempotencyKey: appState.messageReview.idempotencyKey,
+            messageOutcomeUnknown: false
+          });
           render();
-          const spoken = t(lang, 'messageSentSpoken').replace('{recipient}', d.recipient);
-          speechPlayer.speak(spoken, { lang });
+          try {
+            const result = await sendMessage({
+              recipient: d.recipientPhone,
+              message: d.message,
+              channel: d.channel || 'sms',
+              idempotencyKey: appState.messageReview.idempotencyKey
+            });
+            appState.messageReview.isSending = false;
+            appState.messageReview.isSent = true;
+            appState.messageReview.messageStatus = result.status;
+            appState.messageReview.messageId = result.messageId;
+            appState.messageReview.messageOutcomeUnknown = false;
+            appState.messageReview.messageRetryable = false;
+            writeSessionJSON(SESSION_KEYS.DRAFT, null);
+            render();
+            const spoken = t(lang, 'messageSentSpoken').replace('{recipient}', d.recipient);
+            speechPlayer.speak(spoken, { lang });
+            pollMessageStatus(result.messageId);
+          } catch (error) {
+            appState.messageReview.isSending = false;
+            appState.messageReview.messageError = localizedMessageError(lang, error);
+            appState.messageReview.messageRetryable = error?.retryable === true;
+            appState.messageReview.messageOutcomeUnknown = !appState.messageReview.messageRetryable &&
+              (error?.name === 'TypeError' || error?.name === 'AbortError' ||
+                (error?.status >= 500 && ![
+                  'messaging_not_configured',
+                  'messaging_provider_rejected',
+                  'messaging_provider_rate_limited'
+                ].includes(error?.message)) ||
+                ['message_outcome_unknown', 'messaging_provider_unavailable', 'messaging_provider_invalid_response']
+                  .includes(error?.message));
+            if (appState.messageReview.messageOutcomeUnknown || appState.messageReview.messageRetryable) {
+              writeSessionJSON(SESSION_KEYS.DRAFT, {
+                ...d,
+                idempotencyKey: appState.messageReview.idempotencyKey,
+                messageOutcomeUnknown: appState.messageReview.messageOutcomeUnknown,
+                messageRetryable: appState.messageReview.messageRetryable
+              });
+            }
+            render();
+            speechPlayer.speak(appState.messageReview.messageError, { lang });
+          }
         },
         onCancel: () => {
+          if (appState.messageReview.isSending) return;
           speechPlayer.stop();
+          clearTimeout(messageStatusPollTimer);
           appState.messageReview.draft = null;
           appState.messageReview.isEditing = false;
           appState.messageReview.isSent = false;
+          appState.messageReview.isSending = false;
+          appState.messageReview.messageStatus = null;
+          appState.messageReview.messageError = '';
+          appState.messageReview.messageId = null;
+          appState.messageReview.idempotencyKey = null;
+          appState.messageReview.messageOutcomeUnknown = false;
+          appState.messageReview.messageRetryable = false;
+          appState.messageReview.recipientConsentConfirmed = false;
           writeSessionJSON(SESSION_KEYS.DRAFT, null);
           navigateTo('home');
         },
         onBackHome: () => {
           speechPlayer.stop();
+          clearTimeout(messageStatusPollTimer);
           appState.messageReview.draft = null;
           appState.messageReview.isEditing = false;
           appState.messageReview.isSent = false;
+          appState.messageReview.isSending = false;
+          appState.messageReview.messageStatus = null;
+          appState.messageReview.messageError = '';
+          appState.messageReview.messageId = null;
+          appState.messageReview.idempotencyKey = null;
+          appState.messageReview.messageOutcomeUnknown = false;
+          appState.messageReview.messageRetryable = false;
+          appState.messageReview.recipientConsentConfirmed = false;
           writeSessionJSON(SESSION_KEYS.DRAFT, null);
           navigateTo('home');
         }

@@ -8,8 +8,7 @@ import { getTodayISO } from './utils.js';
 const STORAGE_KEYS = {
   LANG: 'sahaj_language',
   ONBOARDED: 'sahaj_onboarded',
-  REMINDERS: 'sahaj_reminders',
-  SENT_LOG: 'sahaj_simulated_messages'
+  REMINDERS: 'sahaj_reminders'
 };
 
 export function isValidDateISO(dateStr) {
@@ -255,19 +254,6 @@ export function createStore(customStorage) {
       if (!reminders.some((r) => r.id === reminder.id)) {
         writeJSON(STORAGE_KEYS.REMINDERS, [reminder, ...reminders]);
       }
-    },
-
-    recordSimulatedMessage({ recipient, message }) {
-      const log = readJSON(STORAGE_KEYS.SENT_LOG, []);
-      const entry = {
-        id: `msg_${Date.now()}`,
-        recipient,
-        message,
-        simulated: true,
-        confirmedAt: new Date().toISOString()
-      };
-      writeJSON(STORAGE_KEYS.SENT_LOG, [entry, ...log].slice(0, 20));
-      return entry;
     }
   };
 }

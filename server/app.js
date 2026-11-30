@@ -8,6 +8,10 @@ import {
   InvalidAIResponseError,
   normalizeIntentResponse
 } from './aiProvider.mjs';
+import { createMessagingService } from './messagingService.mjs';
+import { createMessagingRouter } from './messagingRoutes.mjs';
+import { createMessagingAssistant } from './messagingAssistant.mjs';
+import { createTwilioMessagingProvider } from './twilioMessagingProvider.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LANGUAGES = new Set(['en', 'hi', 'hinglish']);
@@ -67,7 +71,12 @@ export function createApp({
   provider = createOpenAIProvider(),
   allowedOrigins = getAllowedOrigins(),
   rateLimitMax = Number(process.env.AI_RATE_LIMIT_MAX || 30),
-  rateLimitWindowMs = Number(process.env.AI_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000)
+  rateLimitWindowMs = Number(process.env.AI_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
+  messagingProvider = createTwilioMessagingProvider(),
+  messagingService = createMessagingService({ provider: messagingProvider }),
+  messageSendRateLimitMax = Number(process.env.MESSAGE_SEND_RATE_LIMIT_MAX || 5),
+  messageGlobalRateLimitMax = Number(process.env.MESSAGE_SEND_GLOBAL_RATE_LIMIT_MAX || 20),
+  messagingAssistant = createMessagingAssistant({ aiProvider: provider })
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -80,14 +89,19 @@ export function createApp({
       }
     },
     methods: ['GET', 'POST'],
-    allowedHeaders: ['Content-Type'],
+    allowedHeaders: ['Content-Type', 'Idempotency-Key'],
     maxAge: 600
   }));
   app.use(express.json({ limit: '16kb', strict: true }));
+  app.use(express.urlencoded({ extended: false, limit: '16kb', parameterLimit: 40 }));
 
   app.get('/api/health', (_request, response) => {
     response.set('Cache-Control', 'no-store');
-    response.json({ status: 'ok', aiConfigured: provider.isConfigured() });
+    response.json({
+      status: 'ok',
+      aiConfigured: provider.isConfigured(),
+      messagingConfigured: ['sms', 'whatsapp'].some((channel) => messagingService.isConfigured(channel))
+    });
   });
 
   const aiLimiter = rateLimit({
@@ -137,6 +151,16 @@ export function createApp({
       response.status(502).json({ error: 'ai_provider_unavailable' });
     }
   });
+
+  app.use('/api/messages', createMessagingRouter({
+    service: messagingService,
+    provider: messagingProvider,
+    aiProvider: provider,
+    assistant: messagingAssistant,
+    sendRateLimitMax: messageSendRateLimitMax,
+    globalSendRateLimitMax: messageGlobalRateLimitMax,
+    rateLimitWindowMs
+  }));
 
   app.get('/', (_request, response) => response.sendFile(path.join(ROOT, 'index.html')));
   for (const directory of ['assets', 'styles', 'js']) {
