@@ -32,14 +32,14 @@ export function renderLanguageScreen({ selectedLang, showBack = false, onSelect,
           <div>
             <button type="button" id="lang-back-btn" class="btn-back">
               ${icons.arrowLeft}
-              <span>${t(selectedLang, 'back')}</span>
+              <span>${escapeHTML(t(selectedLang, 'back'))}</span>
             </button>
           </div>
         ` : ''}
 
         <header class="language-header">
-          <h1 id="lang-heading" class="heading-display">${t(selectedLang, 'langHeading')}</h1>
-          <p class="text-body text-support">${t(selectedLang, 'langSupport')}</p>
+          <h1 id="lang-heading" class="heading-display">${escapeHTML(t(selectedLang, 'langHeading'))}</h1>
+          <p class="text-body text-support">${escapeHTML(t(selectedLang, 'langSupport'))}</p>
         </header>
 
         <div class="language-options" role="radiogroup" aria-labelledby="lang-heading">
@@ -48,7 +48,7 @@ export function renderLanguageScreen({ selectedLang, showBack = false, onSelect,
 
         <div>
           <button type="button" id="lang-continue-btn" class="btn btn-primary btn-full">
-            ${t(selectedLang, 'continueBtn')}
+            ${escapeHTML(t(selectedLang, 'continueBtn'))}
           </button>
         </div>
       </section>

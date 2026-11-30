@@ -31,9 +31,17 @@ export function renderVoiceScreen({
   const samplePhrases = t(lang, 'samplePhrases') || [];
 
   let headingText = t(lang, 'listeningHeading');
-  if (micState === 'processing') headingText = t(lang, 'processingStatus');
+  if (micState === 'idle') headingText = t(lang, 'micTapAndSpeak');
+  else if (micState === 'processing') headingText = t(lang, 'processingStatus');
   else if (micState === 'success') headingText = t(lang, 'successStatus');
   else if (micState === 'error') headingText = t(lang, 'errorStatus');
+
+  const micAriaLabel =
+    micState === 'listening'
+      ? t(lang, 'stopListening')
+      : micState === 'idle'
+        ? t(lang, 'micAriaIdle')
+        : t(lang, 'retry');
 
   const chipsHtml = samplePhrases
     .map(
@@ -51,20 +59,20 @@ export function renderVoiceScreen({
         <div class="screen-top-bar">
           <button type="button" id="voice-back-btn" class="btn-back">
             ${icons.arrowLeft}
-            <span>${t(lang, 'back')}</span>
+            <span>${escapeHTML(t(lang, 'back'))}</span>
           </button>
         </div>
 
         <header class="voice-header">
           <h1 id="voice-heading" class="heading-display">${escapeHTML(headingText)}</h1>
-          <p class="text-body text-support">${t(lang, 'listeningSupport')}</p>
+          <p class="text-body text-support">${escapeHTML(t(lang, 'listeningSupport'))}</p>
         </header>
 
         <div class="voice-centre">
           ${renderMicButton({
             id: 'voice-mic-btn',
             state: micState,
-            ariaLabel: micState === 'listening' ? t(lang, 'stopListening') : t(lang, 'retry')
+            ariaLabel: micAriaLabel
           })}
           <p class="voice-status-label" aria-live="polite">${escapeHTML(statusText)}</p>
         </div>
@@ -93,7 +101,7 @@ export function renderVoiceScreen({
                 <div>
                   <button type="button" id="voice-view-reminders-btn" class="btn btn-soft btn-sm">
                     ${icons.bell}
-                    <span>${t(lang, 'voiceReminderActionView')}</span>
+                    <span>${escapeHTML(t(lang, 'voiceReminderActionView'))}</span>
                   </button>
                 </div>
               ` : ''}
@@ -105,17 +113,17 @@ export function renderVoiceScreen({
           ${micState === 'listening' ? `
             <button type="button" id="voice-stop-btn" class="btn btn-primary">
               ${icons.stop}
-              <span>${t(lang, 'stopListening')}</span>
+              <span>${escapeHTML(t(lang, 'stopListening'))}</span>
             </button>
           ` : `
             <button type="button" id="voice-retry-btn" class="btn btn-primary">
-              ${icons.refresh}
-              <span>${t(lang, 'retry')}</span>
+              ${micState === 'idle' ? icons.mic : icons.refresh}
+              <span>${escapeHTML(micState === 'idle' ? t(lang, 'micTapAndSpeak') : t(lang, 'retry'))}</span>
             </button>
           `}
           <button type="button" id="voice-cancel-btn" class="btn btn-secondary">
             ${icons.x}
-            <span>${t(lang, 'cancel')}</span>
+            <span>${escapeHTML(t(lang, 'cancel'))}</span>
           </button>
         </div>
 

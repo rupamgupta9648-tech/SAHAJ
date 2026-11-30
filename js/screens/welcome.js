@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import { escapeHTML } from '../utils.js';
 
 export function renderWelcomeScreen({ lang, onGetStarted }) {
   return {
@@ -12,8 +13,8 @@ export function renderWelcomeScreen({ lang, onGetStarted }) {
             width="84"
             height="84"
           />
-          <div class="welcome-brand-name">${t(lang, 'brandName')}</div>
-          <p class="welcome-tagline">${t(lang, 'tagline')}</p>
+          <div class="welcome-brand-name">${escapeHTML(t(lang, 'brandName'))}</div>
+          <p class="welcome-tagline">${escapeHTML(t(lang, 'tagline'))}</p>
         </div>
 
         <div class="welcome-hero">
@@ -30,13 +31,13 @@ export function renderWelcomeScreen({ lang, onGetStarted }) {
             <path d="M177 50C188 64 188 86 177 100" stroke="#B69AE8" stroke-width="3.5" stroke-linecap="round" opacity="0.45"/>
           </svg>
 
-          <h1 id="welcome-heading" class="heading-display">${t(lang, 'welcomeHeading')}</h1>
-          <p class="text-body text-support">${t(lang, 'welcomeSupport')}</p>
+          <h1 id="welcome-heading" class="heading-display">${escapeHTML(t(lang, 'welcomeHeading'))}</h1>
+          <p class="text-body text-support">${escapeHTML(t(lang, 'welcomeSupport'))}</p>
         </div>
 
         <div class="welcome-actions">
           <button type="button" id="welcome-start-btn" class="btn btn-primary btn-full">
-            ${t(lang, 'getStarted')}
+            ${escapeHTML(t(lang, 'getStarted'))}
           </button>
         </div>
       </section>

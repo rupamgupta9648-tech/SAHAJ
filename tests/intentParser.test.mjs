@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseVoiceCommand } from '../js/intentParser.js';
 import { createStore } from '../js/store.js';
+import { splitTextIntoChunks } from '../js/speech.js';
 import { renderWelcomeScreen } from '../js/screens/welcome.js';
 import { renderLanguageScreen } from '../js/screens/language.js';
 import { renderHomeScreen } from '../js/screens/home.js';
@@ -102,6 +103,13 @@ test('all 8 screens render clean HTML across en, hi, and hinglish without errors
     const home = renderHomeScreen({ lang, onStartVoice: noop }).html;
     assert.ok(home.includes('home-mic-btn'));
     assert.ok(renderVoiceScreen({
+      lang, micState: 'idle', transcript: '', statusText: '',
+      errorNotice: '', assistantReply: '', createdReminder: null, showFallback: true,
+      onBack: noop, onMicTap: noop, onStopListening: noop, onCancel: noop,
+      onRetry: noop, onSubmitText: noop, onToggleFallback: noop,
+      onOpenReminders: noop, onOpenReadAloud: noop
+    }).html.includes('voice-retry-btn'));
+    assert.ok(renderVoiceScreen({
       lang, micState: 'listening', transcript: '', statusText: 'Listening',
       errorNotice: '', assistantReply: '', createdReminder: null, showFallback: true,
       onBack: noop, onMicTap: noop, onStopListening: noop, onCancel: noop,
@@ -121,15 +129,30 @@ test('all 8 screens render clean HTML across en, hi, and hinglish without errors
       lang, initialReminder: null, onSave: noop, onClose: noop, onSpeakInstead: noop
     }).html.includes('reminder-form'));
     assert.ok(renderReadAloudScreen({
-      lang, text: '', ttsState: 'idle', voices: [], selectedVoiceURI: '', rate: 1,
+      lang, text: '', ttsState: 'idle', errorNotice: 'Test error', voices: [], selectedVoiceURI: '', rate: 1,
       onBack: noop, onTextChange: noop, onClearText: noop, onLoadSample: noop,
       onVoiceChange: noop, onRateChange: noop, onPlay: noop, onPause: noop,
       onResume: noop, onStop: noop
-    }).html.includes('read-aloud-textarea'));
+    }).html.includes('Test error'));
     assert.ok(renderHelpScreen({
       lang, selectedTopicId: null, isReadingTopic: false,
       onSelectTopic: noop, onBackTopic: noop, onHearTopic: noop,
       onStopReading: noop, onOpenFeature: noop, onReplayWelcome: noop
     }).html.includes('help-option-btn'));
   }
+});
+
+test('splitTextIntoChunks splits long multilingual text cleanly at sentence and word boundaries', () => {
+  assert.deepEqual(splitTextIntoChunks('   '), []);
+  assert.deepEqual(splitTextIntoChunks('Short sentence.', 50), ['Short sentence.']);
+
+  const longText =
+    'पहला वाक्य यहाँ पूरा होता है। दूसरा वाक्य भी काफी लंबा है और इसे सही तरीके से अलग होना चाहिए। ' +
+    'This third English sentence ensures mixed-language text splits safely without losing words.';
+  const chunks = splitTextIntoChunks(longText, 80);
+  assert.ok(chunks.length >= 3);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 80);
+  }
+  assert.equal(chunks.join(' '), longText);
 });

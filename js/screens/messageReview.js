@@ -54,7 +54,7 @@ export function renderMessageReviewScreen({
         <div class="screen-top-bar">
           <button type="button" id="review-back-btn" class="btn-back">
             ${icons.arrowLeft}
-            <span>${t(lang, 'back')}</span>
+            <span>${escapeHTML(t(lang, 'back'))}</span>
           </button>
         </div>
 

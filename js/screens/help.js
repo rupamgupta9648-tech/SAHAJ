@@ -34,7 +34,7 @@ export function renderHelpScreen({
           <div class="screen-top-bar">
             <button type="button" id="help-topic-back-btn" class="btn-back">
               ${icons.arrowLeft}
-              <span>${t(lang, 'back')}</span>
+              <span>${escapeHTML(t(lang, 'back'))}</span>
             </button>
           </div>
 

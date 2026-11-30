@@ -10,6 +10,93 @@ const STORAGE_KEYS = {
   SENT_LOG: 'sahaj_simulated_messages'
 };
 
+export function isValidDateISO(dateStr) {
+  if (typeof dateStr !== 'string') return false;
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+export function isValidTime24(timeStr) {
+  if (typeof timeStr !== 'string') return false;
+  const match = timeStr.match(/^(\d{2}):(\d{2})$/);
+  if (!match) return false;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  return h >= 0 && h <= 23 && m >= 0 && m <= 59;
+}
+
+export function getReminderTimestamp(dateStr, timeStr) {
+  if (!isValidDateISO(dateStr) || !isValidTime24(timeStr)) return NaN;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  return new Date(y, m - 1, d, hh, mm, 0, 0).getTime();
+}
+
+export function isPastDateTime(dateStr, timeStr, now = new Date()) {
+  const ts = getReminderTimestamp(dateStr, timeStr);
+  if (Number.isNaN(ts)) return false;
+  const currentMinuteStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    now.getHours(),
+    now.getMinutes(),
+    0,
+    0
+  ).getTime();
+  return ts < currentMinuteStart;
+}
+
+export function getReminderStatus(reminder, now = new Date()) {
+  if (reminder?.completed) return 'completed';
+  const ts = getReminderTimestamp(reminder?.date, reminder?.time);
+  if (!Number.isNaN(ts) && ts < now.getTime()) return 'overdue';
+  return 'upcoming';
+}
+
+export function normalizeReminderTitle(title) {
+  return String(title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function isDuplicateReminder(reminders, { title, date, time }, ignoreId = null) {
+  const targetTitle = normalizeReminderTitle(title);
+  if (!targetTitle || !date || !time) return false;
+  return (reminders || []).some(
+    (item) =>
+      item.id !== ignoreId &&
+      normalizeReminderTitle(item.title) === targetTitle &&
+      item.date === date &&
+      item.time === time
+  );
+}
+
+export function validateReminderInput(
+  { title, date, time },
+  { existingReminders = [], ignoreId = null, allowPast = false, now = new Date() } = {}
+) {
+  if (!String(title || '').trim()) {
+    return { valid: false, errorCode: 'missing_title' };
+  }
+  if (!isValidDateISO(date)) {
+    return { valid: false, errorCode: 'invalid_date' };
+  }
+  if (!isValidTime24(time)) {
+    return { valid: false, errorCode: 'invalid_time' };
+  }
+  if (!allowPast && isPastDateTime(date, time, now)) {
+    return { valid: false, errorCode: 'past_datetime' };
+  }
+  if (isDuplicateReminder(existingReminders, { title, date, time }, ignoreId)) {
+    return { valid: false, errorCode: 'duplicate' };
+  }
+  return { valid: true, errorCode: null };
+}
+
 function createMemoryStorage() {
   const mem = new Map();
   return {
@@ -75,15 +162,20 @@ export function createStore(customStorage) {
       return Array.isArray(list) ? list : [];
     },
 
-    addReminder({ title, date, time }) {
+    addReminder({ title, date, time, language = 'en' }) {
       const reminders = this.getReminders();
+      const nowIso = new Date().toISOString();
       const item = {
         id: `rem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         title: String(title || '').trim(),
         date: date || new Date().toISOString().slice(0, 10),
         time: time || '09:00',
+        language: ['en', 'hi', 'hinglish'].includes(language) ? language : 'en',
         completed: false,
-        createdAt: new Date().toISOString()
+        completedAt: null,
+        notifiedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso
       };
       const updated = [item, ...reminders];
       writeJSON(STORAGE_KEYS.REMINDERS, updated);
@@ -93,13 +185,47 @@ export function createStore(customStorage) {
     updateReminder(id, patch) {
       const reminders = this.getReminders();
       let updatedItem = null;
+      const nowIso = new Date().toISOString();
       const next = reminders.map((item) => {
         if (item.id !== id) return item;
-        updatedItem = { ...item, ...patch };
+        const scheduleChanged =
+          (patch.date !== undefined && patch.date !== item.date) ||
+          (patch.time !== undefined && patch.time !== item.time);
+        const nextCompleted = patch.completed !== undefined ? Boolean(patch.completed) : Boolean(item.completed);
+        let nextCompletedAt = item.completedAt || null;
+        if (patch.completed === true && !item.completed) {
+          nextCompletedAt = patch.completedAt || nowIso;
+        } else if (patch.completed === false) {
+          nextCompletedAt = null;
+        }
+        updatedItem = {
+          ...item,
+          ...patch,
+          completed: nextCompleted,
+          completedAt: nextCompletedAt,
+          notifiedAt:
+            patch.notifiedAt !== undefined
+              ? patch.notifiedAt
+              : scheduleChanged
+                ? null
+                : item.notifiedAt || null,
+          updatedAt: nowIso
+        };
         return updatedItem;
       });
       writeJSON(STORAGE_KEYS.REMINDERS, next);
       return updatedItem;
+    },
+
+    markReminderNotified(id, timestampISO = new Date().toISOString()) {
+      return this.updateReminder(id, { notifiedAt: timestampISO });
+    },
+
+    clearCompletedReminders() {
+      const reminders = this.getReminders();
+      const activeOnly = reminders.filter((r) => !r.completed);
+      writeJSON(STORAGE_KEYS.REMINDERS, activeOnly);
+      return reminders.length - activeOnly.length;
     },
 
     deleteReminder(id) {

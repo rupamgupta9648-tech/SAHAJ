@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import { escapeHTML } from '../utils.js';
 import { renderMicButton } from '../components/micButton.js';
 
 /**
@@ -17,8 +18,8 @@ export function renderHomeScreen({ lang, onStartVoice }) {
     html: `
       <section class="home-screen" aria-labelledby="home-greeting-heading">
         <div class="home-greeting">
-          <h1 id="home-greeting-heading" class="home-greeting-hello">${t(lang, 'greetingHello')}</h1>
-          <p class="home-greeting-prompt">${t(lang, 'greetingPrompt')}</p>
+          <h1 id="home-greeting-heading" class="home-greeting-hello">${escapeHTML(t(lang, 'greetingHello'))}</h1>
+          <p class="home-greeting-prompt">${escapeHTML(t(lang, 'greetingPrompt'))}</p>
         </div>
 
         <div class="home-mic-wrap">
@@ -28,8 +29,8 @@ export function renderHomeScreen({ lang, onStartVoice }) {
             ariaLabel: t(lang, 'micAriaIdle')
           })}
           <div>
-            <p class="home-instruction-primary">${t(lang, 'micTapAndSpeak')}</p>
-            <p class="home-instruction-secondary">${t(lang, 'micLangHint')}</p>
+            <p class="home-instruction-primary">${escapeHTML(t(lang, 'micTapAndSpeak'))}</p>
+            <p class="home-instruction-secondary">${escapeHTML(t(lang, 'micLangHint'))}</p>
           </div>
         </div>
       </section>

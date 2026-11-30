@@ -18,6 +18,70 @@ import { renderRemindersScreen, renderReminderModal } from './screens/reminders.
 import { renderReadAloudScreen } from './screens/readAloud.js';
 import { renderHelpScreen } from './screens/help.js';
 
+const VALID_SCREENS = new Set([
+  'welcome',
+  'language',
+  'home',
+  'voice',
+  'message-review',
+  'reminders',
+  'read-aloud',
+  'help'
+]);
+
+const SESSION_KEYS = {
+  DRAFT: 'sahaj_session_message_draft',
+  READ_ALOUD_TEXT: 'sahaj_session_read_aloud_text'
+};
+
+function readSessionJSON(key, fallback = null) {
+  try {
+    const raw = window.sessionStorage?.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionJSON(key, value) {
+  try {
+    if (!window.sessionStorage) return;
+    if (value === null || value === undefined || value === '') {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function parseHashRoute(hash) {
+  const cleaned = String(hash || '').replace(/^#\/?/, '').trim();
+  if (!cleaned) return null;
+  const parts = cleaned.split('/').filter(Boolean);
+  const screen = parts[0];
+  if (!VALID_SCREENS.has(screen)) return null;
+  if (screen === 'help' && parts[1]) {
+    try {
+      return { screen: 'help', topicId: decodeURIComponent(parts[1]) };
+    } catch {
+      return { screen: 'help', topicId: null };
+    }
+  }
+  return { screen, topicId: null };
+}
+
+function buildHash(screen, topicId = null) {
+  if (screen === 'help' && topicId) {
+    return `#/help/${encodeURIComponent(topicId)}`;
+  }
+  return `#/${screen}`;
+}
+
+const initialDraft = readSessionJSON(SESSION_KEYS.DRAFT, null);
+const initialReadText = readSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, '');
+
 const appState = {
   lang: store.getLanguage(),
   screen: store.isOnboarded() ? 'home' : 'welcome',
@@ -25,26 +89,28 @@ const appState = {
 
   // Voice assistant state
   voice: {
-    micState: 'listening',
+    micState: 'idle',
     transcript: '',
     statusText: '',
     errorNotice: '',
     assistantReply: '',
     createdReminder: null,
-    showFallback: !isSpeechRecognitionSupported()
+    showFallback: !isSpeechRecognitionSupported(),
+    hasProcessedCurrentSession: false
   },
 
   // Message review state
   messageReview: {
-    draft: null,
+    draft: initialDraft,
     isEditing: false,
     isSent: false
   },
 
   // Read aloud state
   readAloud: {
-    text: '',
+    text: typeof initialReadText === 'string' ? initialReadText : '',
     ttsState: 'idle',
+    errorNotice: '',
     voices: [],
     selectedVoiceURI: '',
     rate: 0.98
@@ -67,6 +133,9 @@ const skipLink = document.getElementById('skip-link');
 
 let toastTimer = null;
 let processingTimer = null;
+let stopFallbackTimer = null;
+let voiceSessionToken = 0;
+let activeModalClose = null;
 
 function announce(message) {
   if (!announcerEl) return;
@@ -212,73 +281,156 @@ function renderChrome() {
       if (target === 'help') {
         appState.help.selectedTopicId = null;
       }
-      navigateTo(target);
+      navigateTo(target, { topicId: null });
     });
   });
 }
 
-function navigateTo(screen, { focusMain = true } = {}) {
+function clearVoiceTimers() {
   clearTimeout(processingTimer);
-  if (appState.screen === 'voice' && screen !== 'voice') {
+  clearTimeout(stopFallbackTimer);
+}
+
+function resetVoiceState({
+  micState = 'idle',
+  preserveTranscript = false,
+  showFallback = appState.voice.showFallback || !isSpeechRecognitionSupported()
+} = {}) {
+  clearVoiceTimers();
+  voiceSessionToken += 1;
+  appState.voice = {
+    micState,
+    transcript: preserveTranscript ? appState.voice.transcript : '',
+    statusText: '',
+    errorNotice: '',
+    assistantReply: '',
+    createdReminder: null,
+    showFallback,
+    hasProcessedCurrentSession: false
+  };
+}
+
+function cleanupScreenTransition(fromScreen, toScreen) {
+  clearVoiceTimers();
+  if (fromScreen === 'voice' && toScreen !== 'voice') {
+    voiceSessionToken += 1;
     voiceRecognizer.abort();
+    // Ensure Voice never remains stuck in 'processing' when returning via Back.
+    if (appState.voice.micState === 'processing' || appState.voice.micState === 'listening') {
+      appState.voice.micState = 'idle';
+      appState.voice.statusText = '';
+    }
+    appState.voice.hasProcessedCurrentSession = false;
   }
-  if (appState.screen === 'read-aloud' && screen !== 'read-aloud') {
+  if (fromScreen === 'read-aloud' && toScreen !== 'read-aloud') {
     speechPlayer.stop();
     appState.readAloud.ttsState = 'idle';
+    appState.readAloud.errorNotice = '';
   }
-  if (appState.screen === 'help' && screen !== 'help') {
+  if (fromScreen === 'help' && toScreen !== 'help') {
     speechPlayer.stop();
     appState.help.isReadingTopic = false;
   }
+}
 
-  if (appState.screen !== screen) {
+function syncBrowserHash(screen, { replace = false, topicId = null } = {}) {
+  const targetHash = buildHash(screen, topicId);
+  if (window.location.hash === targetHash) return;
+  if (replace && window.history?.replaceState) {
+    window.history.replaceState(null, '', targetHash);
+  } else {
+    window.location.hash = targetHash;
+  }
+}
+
+function focusMainHeading() {
+  const h1 = mainEl.querySelector('h1');
+  if (h1) {
+    h1.setAttribute('tabindex', '-1');
+    h1.focus({ preventScroll: true });
+  }
+}
+
+function navigateTo(screen, { focusMain = true, replace = false, fromHashChange = false, topicId = undefined } = {}) {
+  const resolvedScreen = VALID_SCREENS.has(screen) ? screen : (store.isOnboarded() ? 'home' : 'welcome');
+  const resolvedTopicId =
+    resolvedScreen === 'help'
+      ? (topicId !== undefined ? topicId : appState.help.selectedTopicId)
+      : null;
+
+  if (resolvedScreen === 'message-review' && !appState.messageReview.draft) {
+    return navigateTo(store.isOnboarded() ? 'home' : 'welcome', {
+      focusMain,
+      replace: true,
+      fromHashChange: false
+    });
+  }
+
+  if (activeModalClose) {
+    activeModalClose({ restoreFocus: false });
+  }
+
+  cleanupScreenTransition(appState.screen, resolvedScreen);
+
+  if (appState.screen !== resolvedScreen) {
     appState.previousScreen = appState.screen;
   }
-  appState.screen = screen;
+  appState.screen = resolvedScreen;
+  if (resolvedScreen === 'help') {
+    appState.help.selectedTopicId = resolvedTopicId;
+  }
+
+  if (!fromHashChange) {
+    syncBrowserHash(resolvedScreen, { replace, topicId: resolvedTopicId });
+  }
+
   render();
 
   if (focusMain) {
-    const h1 = mainEl.querySelector('h1');
-    if (h1) {
-      h1.setAttribute('tabindex', '-1');
-      h1.focus({ preventScroll: true });
-    }
+    focusMainHeading();
   }
 }
 
 function startVoiceSession() {
   speechPlayer.stop();
-  appState.voice = {
-    micState: isSpeechRecognitionSupported() ? 'listening' : 'error',
-    transcript: '',
-    statusText: isSpeechRecognitionSupported()
-      ? t(appState.lang, 'listeningStatus')
-      : t(appState.lang, 'errorStatus'),
-    errorNotice: isSpeechRecognitionSupported() ? '' : t(appState.lang, 'speechUnsupportedNotice'),
-    assistantReply: '',
-    createdReminder: null,
-    showFallback: !isSpeechRecognitionSupported()
-  };
+  const supported = isSpeechRecognitionSupported();
+  resetVoiceState({
+    micState: supported ? 'listening' : 'error',
+    preserveTranscript: false,
+    showFallback: !supported
+  });
+  if (!supported) {
+    appState.voice.statusText = t(appState.lang, 'errorStatus');
+    appState.voice.errorNotice = t(appState.lang, 'speechUnsupportedNotice');
+  } else {
+    appState.voice.statusText = t(appState.lang, 'listeningStatus');
+  }
 
   navigateTo('voice');
 
-  if (isSpeechRecognitionSupported()) {
+  if (supported) {
     beginListening();
   }
 }
 
 function beginListening() {
   voiceRecognizer.abort();
+  clearVoiceTimers();
+  voiceSessionToken += 1;
+  const myToken = voiceSessionToken;
+
   appState.voice.micState = 'listening';
   appState.voice.statusText = t(appState.lang, 'listeningStatus');
   appState.voice.errorNotice = '';
   appState.voice.assistantReply = '';
   appState.voice.createdReminder = null;
+  appState.voice.hasProcessedCurrentSession = false;
   render();
 
   voiceRecognizer.start({
     lang: appState.lang,
     onInterim: (text) => {
+      if (myToken !== voiceSessionToken || appState.screen !== 'voice') return;
       appState.voice.transcript = text;
       const box = mainEl.querySelector('.transcript-box');
       if (box) {
@@ -286,7 +438,10 @@ function beginListening() {
       }
     },
     onFinal: (finalText) => {
-      if (appState.screen !== 'voice') return;
+      if (myToken !== voiceSessionToken || appState.screen !== 'voice') return;
+      clearTimeout(stopFallbackTimer);
+      if (appState.voice.hasProcessedCurrentSession) return;
+
       const candidate = (finalText || appState.voice.transcript || '').trim();
       if (!candidate) {
         appState.voice.micState = 'error';
@@ -295,10 +450,13 @@ function beginListening() {
         render();
         return;
       }
-      processVoiceCommand(candidate);
+      processVoiceCommand(candidate, myToken);
     },
     onError: (errCode) => {
-      if (appState.screen !== 'voice') return;
+      if (myToken !== voiceSessionToken || appState.screen !== 'voice') return;
+      clearTimeout(stopFallbackTimer);
+      if (appState.voice.hasProcessedCurrentSession) return;
+
       appState.voice.micState = 'error';
       appState.voice.statusText = t(appState.lang, 'errorStatus');
       if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
@@ -317,10 +475,53 @@ function beginListening() {
   });
 }
 
-function processVoiceCommand(rawText) {
-  const cleanText = (rawText || '').trim();
-  if (!cleanText) return;
+function stopListeningAndResolve() {
+  if (appState.voice.micState !== 'listening' || appState.voice.hasProcessedCurrentSession) return;
 
+  const myToken = voiceSessionToken;
+  clearTimeout(stopFallbackTimer);
+
+  if (voiceRecognizer.active) {
+    appState.voice.micState = 'processing';
+    appState.voice.statusText = t(appState.lang, 'processingStatus');
+    render();
+    // Let recognition.onend -> onFinal process the command exactly once.
+    voiceRecognizer.stop();
+
+    // Safety fallback if a browser fails to emit onend after stop().
+    stopFallbackTimer = setTimeout(() => {
+      if (myToken !== voiceSessionToken || appState.screen !== 'voice') return;
+      if (appState.voice.hasProcessedCurrentSession) return;
+      voiceRecognizer.abort();
+      const candidate = appState.voice.transcript.trim();
+      if (candidate) {
+        processVoiceCommand(candidate, myToken);
+      } else {
+        appState.voice.micState = 'error';
+        appState.voice.statusText = t(appState.lang, 'errorStatus');
+        appState.voice.errorNotice = t(appState.lang, 'noSpeechNotice');
+        render();
+      }
+    }, 750);
+    return;
+  }
+
+  const candidate = appState.voice.transcript.trim();
+  if (candidate) {
+    processVoiceCommand(candidate, myToken);
+  } else {
+    appState.voice.micState = 'error';
+    appState.voice.statusText = t(appState.lang, 'errorStatus');
+    appState.voice.errorNotice = t(appState.lang, 'noSpeechNotice');
+    render();
+  }
+}
+
+function processVoiceCommand(rawText, token = voiceSessionToken) {
+  const cleanText = (rawText || '').trim();
+  if (!cleanText || appState.voice.hasProcessedCurrentSession) return;
+
+  appState.voice.hasProcessedCurrentSession = true;
   appState.voice.transcript = cleanText;
   appState.voice.micState = 'processing';
   appState.voice.statusText = t(appState.lang, 'processingStatus');
@@ -330,17 +531,21 @@ function processVoiceCommand(rawText) {
 
   clearTimeout(processingTimer);
   processingTimer = setTimeout(() => {
+    if (token !== voiceSessionToken || appState.screen !== 'voice') return;
+
     const parsed = parseVoiceCommand(cleanText, appState.lang);
 
     if (parsed.intent === 'prepare_message') {
+      const draft = {
+        recipient: parsed.recipient,
+        message: parsed.message
+      };
       appState.messageReview = {
-        draft: {
-          recipient: parsed.recipient,
-          message: parsed.message
-        },
+        draft,
         isEditing: false,
         isSent: false
       };
+      writeSessionJSON(SESSION_KEYS.DRAFT, draft);
       navigateTo('message-review');
       return;
     }
@@ -366,6 +571,7 @@ function processVoiceCommand(rawText) {
     if (parsed.intent === 'read_aloud') {
       if (parsed.text) {
         appState.readAloud.text = parsed.text;
+        writeSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, parsed.text);
       }
       navigateTo('read-aloud');
       return;
@@ -378,7 +584,7 @@ function processVoiceCommand(rawText) {
 
     if (parsed.intent === 'open_help') {
       appState.help.selectedTopicId = null;
-      navigateTo('help');
+      navigateTo('help', { topicId: null });
       return;
     }
 
@@ -409,19 +615,93 @@ function processVoiceCommand(rawText) {
   }, 450);
 }
 
+function getFocusableElements(container) {
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(', ');
+  return Array.from(container.querySelectorAll(selector)).filter((el) => {
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+}
+
 function openReminderModal(existingReminder = null) {
+  if (activeModalClose) {
+    activeModalClose({ restoreFocus: false });
+  }
+
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const fallbackSelector = existingReminder
+    ? `.js-edit-reminder[data-id="${CSS.escape ? CSS.escape(existingReminder.id) : existingReminder.id}"]`
+    : '#add-reminder-btn';
+
   modalRoot.hidden = false;
-  const close = () => {
+
+  const handleBackdropClick = (e) => {
+    if (e.target === modalRoot) {
+      close({ restoreFocus: true });
+    }
+  };
+
+  const handleModalKeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (e.key !== 'Tab') return;
+
+    const focusables = getFocusableElements(modalRoot);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+
+    if (e.shiftKey) {
+      if (document.activeElement === first || !modalRoot.contains(document.activeElement)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last || !modalRoot.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  const close = ({ restoreFocus = true } = {}) => {
+    modalRoot.removeEventListener('click', handleBackdropClick);
+    modalRoot.removeEventListener('keydown', handleModalKeydown);
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
+    activeModalClose = null;
+
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        if (triggerEl && document.contains(triggerEl)) {
+          triggerEl.focus();
+        } else {
+          const fallbackEl = mainEl.querySelector(fallbackSelector);
+          fallbackEl?.focus();
+        }
+      });
+    }
   };
+
+  activeModalClose = close;
+  modalRoot.addEventListener('click', handleBackdropClick);
+  modalRoot.addEventListener('keydown', handleModalKeydown);
 
   const view = renderReminderModal({
     lang: appState.lang,
     initialReminder: existingReminder,
-    onClose: close,
+    onClose: () => close({ restoreFocus: true }),
     onSpeakInstead: () => {
-      close();
+      close({ restoreFocus: false });
       startVoiceSession();
     },
     onSave: ({ title, date, time }) => {
@@ -432,8 +712,11 @@ function openReminderModal(existingReminder = null) {
         store.addReminder({ title, date, time });
         showToast(t(appState.lang, 'reminderAddedToast'));
       }
-      close();
+      close({ restoreFocus: false });
       render();
+      requestAnimationFrame(() => {
+        mainEl.querySelector(fallbackSelector)?.focus();
+      });
     }
   });
 
@@ -478,24 +761,25 @@ function renderCurrentScreen() {
       return renderVoiceScreen({
         lang,
         ...appState.voice,
-        onBack: () => navigateTo('home'),
+        onBack: () => {
+          voiceRecognizer.abort();
+          speechPlayer.stop();
+          resetVoiceState({ preserveTranscript: false });
+          navigateTo('home');
+        },
         onMicTap: () => {
           if (appState.voice.micState === 'listening') {
-            voiceRecognizer.stop();
-          } else {
+            stopListeningAndResolve();
+          } else if (appState.voice.micState !== 'processing') {
             beginListening();
           }
         },
-        onStopListening: () => {
-          voiceRecognizer.stop();
-          if (appState.voice.transcript.trim()) {
-            processVoiceCommand(appState.voice.transcript);
-          }
-        },
+        onStopListening: () => stopListeningAndResolve(),
         onRetry: () => beginListening(),
         onCancel: () => {
           voiceRecognizer.abort();
           speechPlayer.stop();
+          resetVoiceState({ preserveTranscript: false });
           navigateTo('home');
         },
         onToggleFallback: () => {
@@ -504,7 +788,10 @@ function renderCurrentScreen() {
         },
         onSubmitText: (text) => {
           voiceRecognizer.abort();
-          processVoiceCommand(text);
+          clearVoiceTimers();
+          voiceSessionToken += 1;
+          appState.voice.hasProcessedCurrentSession = false;
+          processVoiceCommand(text, voiceSessionToken);
         },
         onOpenReminders: () => navigateTo('reminders'),
         onOpenReadAloud: () => navigateTo('read-aloud')
@@ -516,7 +803,14 @@ function renderCurrentScreen() {
         draft: appState.messageReview.draft,
         isEditing: appState.messageReview.isEditing,
         isSent: appState.messageReview.isSent,
-        onBack: () => navigateTo('voice'),
+        onBack: () => {
+          speechPlayer.stop();
+          if (appState.previousScreen === 'voice' && window.history.length > 1) {
+            window.history.back();
+          } else {
+            navigateTo('voice');
+          }
+        },
         onToggleEdit: (editing) => {
           appState.messageReview.isEditing = editing;
           render();
@@ -524,6 +818,7 @@ function renderCurrentScreen() {
         onSaveEdit: (updatedDraft) => {
           appState.messageReview.draft = updatedDraft;
           appState.messageReview.isEditing = false;
+          writeSessionJSON(SESSION_KEYS.DRAFT, updatedDraft);
           render();
         },
         onListen: () => {
@@ -537,16 +832,25 @@ function renderCurrentScreen() {
           if (!d) return;
           store.recordSimulatedMessage(d);
           appState.messageReview.isSent = true;
+          writeSessionJSON(SESSION_KEYS.DRAFT, null);
           render();
           const spoken = t(lang, 'messageSentSpoken').replace('{recipient}', d.recipient);
           speechPlayer.speak(spoken, { lang });
         },
         onCancel: () => {
           speechPlayer.stop();
+          appState.messageReview.draft = null;
+          appState.messageReview.isEditing = false;
+          appState.messageReview.isSent = false;
+          writeSessionJSON(SESSION_KEYS.DRAFT, null);
           navigateTo('home');
         },
         onBackHome: () => {
           speechPlayer.stop();
+          appState.messageReview.draft = null;
+          appState.messageReview.isEditing = false;
+          appState.messageReview.isSent = false;
+          writeSessionJSON(SESSION_KEYS.DRAFT, null);
           navigateTo('home');
         }
       });
@@ -590,34 +894,65 @@ function renderCurrentScreen() {
         onBack: () => navigateTo('home'),
         onTextChange: (val) => {
           appState.readAloud.text = val;
+          appState.readAloud.errorNotice = '';
+          writeSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, val);
+          if (appState.readAloud.ttsState !== 'idle') {
+            speechPlayer.stop();
+            appState.readAloud.ttsState = 'idle';
+          }
         },
         onClearText: () => {
           speechPlayer.stop();
           appState.readAloud.text = '';
           appState.readAloud.ttsState = 'idle';
+          appState.readAloud.errorNotice = '';
+          writeSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, '');
           render();
         },
         onLoadSample: () => {
           speechPlayer.stop();
-          appState.readAloud.text = t(lang, 'sampleReadText');
+          const sample = t(lang, 'sampleReadText');
+          appState.readAloud.text = sample;
           appState.readAloud.ttsState = 'idle';
+          appState.readAloud.errorNotice = '';
+          writeSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, sample);
           render();
         },
         onVoiceChange: (uri) => {
           appState.readAloud.selectedVoiceURI = uri;
+          appState.readAloud.errorNotice = '';
+          if (appState.readAloud.ttsState !== 'idle') {
+            speechPlayer.stop();
+            appState.readAloud.ttsState = 'idle';
+            render();
+          }
         },
         onRateChange: (rate) => {
           appState.readAloud.rate = rate;
+          appState.readAloud.errorNotice = '';
+          if (appState.readAloud.ttsState !== 'idle') {
+            speechPlayer.stop();
+            appState.readAloud.ttsState = 'idle';
+            render();
+          }
         },
         onPlay: () => {
           const textToRead = appState.readAloud.text.trim();
           if (!textToRead) return;
+          appState.readAloud.errorNotice = '';
           speechPlayer.speak(textToRead, {
             lang,
             rate: appState.readAloud.rate,
             voiceURI: appState.readAloud.selectedVoiceURI,
             onState: (nextState) => {
               appState.readAloud.ttsState = nextState;
+              if (appState.screen === 'read-aloud') {
+                render();
+              }
+            },
+            onError: () => {
+              appState.readAloud.ttsState = 'idle';
+              appState.readAloud.errorNotice = t(lang, 'ttsErrorNotice');
               if (appState.screen === 'read-aloud') {
                 render();
               }
@@ -631,6 +966,7 @@ function renderCurrentScreen() {
           speechPlayer.resume();
         },
         onStop: () => {
+          appState.readAloud.errorNotice = '';
           speechPlayer.stop();
         }
       });
@@ -642,15 +978,13 @@ function renderCurrentScreen() {
         isReadingTopic: appState.help.isReadingTopic,
         onSelectTopic: (topicId) => {
           speechPlayer.stop();
-          appState.help.selectedTopicId = topicId;
           appState.help.isReadingTopic = false;
-          render();
+          navigateTo('help', { topicId });
         },
         onBackTopic: () => {
           speechPlayer.stop();
-          appState.help.selectedTopicId = null;
           appState.help.isReadingTopic = false;
-          render();
+          navigateTo('help', { topicId: null });
         },
         onHearTopic: (topic) => {
           const fullText = `${topic.title} ${topic.steps.join(' ')}`;
@@ -697,17 +1031,34 @@ function render() {
   screenView.mount?.(mainEl);
 }
 
+// Browser Back / Forward hash navigation
+window.addEventListener('hashchange', () => {
+  const parsed = parseHashRoute(window.location.hash);
+  if (!parsed) {
+    const fallback = store.isOnboarded() ? 'home' : 'welcome';
+    navigateTo(fallback, { replace: true });
+    return;
+  }
+  if (parsed.screen === 'voice' && appState.screen !== 'voice') {
+    resetVoiceState({ micState: 'idle', preserveTranscript: Boolean(appState.voice.transcript) });
+  }
+  navigateTo(parsed.screen, {
+    fromHashChange: true,
+    topicId: parsed.topicId
+  });
+});
+
 // Global keyboard accessibility (Escape closes modals or cancels voice)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (!modalRoot.hidden) {
-      modalRoot.hidden = true;
-      modalRoot.innerHTML = '';
+    if (activeModalClose) {
+      activeModalClose({ restoreFocus: true });
       return;
     }
     if (appState.screen === 'voice') {
       voiceRecognizer.abort();
       speechPlayer.stop();
+      resetVoiceState({ preserveTranscript: false });
       navigateTo('home');
     }
   }
@@ -722,4 +1073,30 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   };
 }
 
-render();
+function initApp() {
+  const initialRoute = parseHashRoute(window.location.hash);
+  let targetScreen = store.isOnboarded() ? 'home' : 'welcome';
+  let targetTopicId = null;
+
+  if (initialRoute) {
+    if (store.isOnboarded() || initialRoute.screen === 'welcome' || initialRoute.screen === 'language') {
+      targetScreen = initialRoute.screen;
+      targetTopicId = initialRoute.topicId;
+    }
+  }
+
+  if (targetScreen === 'message-review' && !appState.messageReview.draft) {
+    targetScreen = store.isOnboarded() ? 'home' : 'welcome';
+  }
+
+  if (targetScreen === 'voice') {
+    resetVoiceState({ micState: 'idle', preserveTranscript: false });
+  }
+
+  appState.screen = targetScreen;
+  appState.help.selectedTopicId = targetScreen === 'help' ? targetTopicId : null;
+  syncBrowserHash(targetScreen, { replace: true, topicId: appState.help.selectedTopicId });
+  render();
+}
+
+initApp();

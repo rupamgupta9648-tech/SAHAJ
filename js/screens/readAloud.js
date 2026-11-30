@@ -7,6 +7,7 @@ export function renderReadAloudScreen({
   lang,
   text,
   ttsState, // 'idle' | 'speaking' | 'paused'
+  errorNotice = '',
   voices,
   selectedVoiceURI,
   rate,
@@ -42,7 +43,7 @@ export function renderReadAloudScreen({
         <div class="screen-top-bar">
           <button type="button" id="read-back-btn" class="btn-back">
             ${icons.arrowLeft}
-            <span>${t(lang, 'back')}</span>
+            <span>${escapeHTML(t(lang, 'back'))}</span>
           </button>
           <button type="button" id="load-sample-text-btn" class="btn btn-soft btn-sm">
             <span>${escapeHTML(t(lang, 'sampleReadTextBtn'))}</span>
@@ -58,6 +59,13 @@ export function renderReadAloudScreen({
           <div class="notice-box error" role="alert">
             ${icons.alertCircle}
             <span>${escapeHTML(t(lang, 'ttsUnsupportedNotice'))}</span>
+          </div>
+        ` : ''}
+
+        ${errorNotice ? `
+          <div class="notice-box error" role="alert">
+            ${icons.alertCircle}
+            <span>${escapeHTML(errorNotice)}</span>
           </div>
         ` : ''}
 

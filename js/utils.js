@@ -20,12 +20,16 @@ export function formatTime12h(time24) {
   return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
+export function getTodayISO(offsetDays = 0, now = new Date()) {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function formatFriendlyDate(dateISO, lang = 'en') {
   if (!dateISO) return '';
   const now = new Date();
-  const todayISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const tmrISO = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, '0')}-${String(tmr.getDate()).padStart(2, '0')}`;
+  const todayISO = getTodayISO(0, now);
+  const tmrISO = getTodayISO(1, now);
 
   if (dateISO === todayISO) return t(lang, 'todayLabel');
   if (dateISO === tmrISO) return t(lang, 'tomorrowLabel');

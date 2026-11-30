@@ -17,14 +17,79 @@ export function getSpeechLangCode(lang) {
   return 'en-IN';
 }
 
+export function splitTextIntoChunks(text, maxChunkLength = 180) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChunkLength) return [clean];
+
+  // Split at sentence boundaries (English + Devanagari danda) while keeping punctuation.
+  const sentences = clean
+    .split(/(?<=[.!?।])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks = [];
+  let buffer = '';
+
+  const pushWordSplit = (longSegment) => {
+    const words = longSegment.split(/\s+/);
+    let line = '';
+    for (const word of words) {
+      if (!word) continue;
+      if (word.length > maxChunkLength) {
+        if (line) {
+          chunks.push(line);
+          line = '';
+        }
+        for (let i = 0; i < word.length; i += maxChunkLength) {
+          chunks.push(word.slice(i, i + maxChunkLength));
+        }
+        continue;
+      }
+      const next = line ? `${line} ${word}` : word;
+      if (next.length <= maxChunkLength) {
+        line = next;
+      } else {
+        if (line) chunks.push(line);
+        line = word;
+      }
+    }
+    if (line) chunks.push(line);
+  };
+
+  for (const sentence of sentences) {
+    if (sentence.length > maxChunkLength) {
+      if (buffer) {
+        chunks.push(buffer);
+        buffer = '';
+      }
+      pushWordSplit(sentence);
+      continue;
+    }
+
+    const combined = buffer ? `${buffer} ${sentence}` : sentence;
+    if (combined.length <= maxChunkLength) {
+      buffer = combined;
+    } else {
+      if (buffer) chunks.push(buffer);
+      buffer = sentence;
+    }
+  }
+
+  if (buffer) chunks.push(buffer);
+  return chunks;
+}
+
 export class VoiceRecognizer {
   constructor() {
     this.recognition = null;
     this.active = false;
+    this.sessionId = 0;
+    this.currentSession = null;
   }
 
   start({ lang = 'en', onInterim, onFinal, onError, onEnd }) {
-    this.stop();
+    this.abort();
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       onError?.('unsupported');
@@ -37,34 +102,56 @@ export class VoiceRecognizer {
     rec.continuous = false;
     rec.maxAlternatives = 1;
 
-    let finalTranscript = '';
-    let settled = false;
+    this.sessionId += 1;
+    const session = {
+      id: this.sessionId,
+      rec,
+      finalTranscript: '',
+      latestTranscript: '',
+      settled: false,
+      aborted: false
+    };
+    this.currentSession = session;
+
+    const isCurrent = () => this.currentSession === session && !session.aborted;
 
     rec.onresult = (event) => {
+      if (!isCurrent()) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const piece = event.results[i][0].transcript;
         if (event.results[i].isFinal) {
-          finalTranscript += piece;
+          session.finalTranscript += piece;
         } else {
           interim += piece;
         }
       }
-      if (interim || finalTranscript) {
-        onInterim?.((finalTranscript + ' ' + interim).trim());
+      const combined = `${session.finalTranscript} ${interim}`.trim();
+      if (combined) {
+        session.latestTranscript = combined;
+        onInterim?.(combined);
       }
     };
 
     rec.onerror = (event) => {
-      settled = true;
+      if (!isCurrent() || session.settled) return;
+      session.settled = true;
       this.active = false;
+      this.currentSession = null;
+      if (event.error === 'aborted') return;
       onError?.(event.error || 'unknown');
     };
 
     rec.onend = () => {
-      this.active = false;
-      if (!settled) {
-        onFinal?.(finalTranscript.trim());
+      if (this.currentSession === session) {
+        this.active = false;
+        this.currentSession = null;
+      }
+      if (session.aborted) return;
+      if (!session.settled) {
+        session.settled = true;
+        const resolved = (session.finalTranscript.trim() || session.latestTranscript || '').trim();
+        onFinal?.(resolved);
       }
       onEnd?.();
     };
@@ -76,15 +163,18 @@ export class VoiceRecognizer {
       return true;
     } catch {
       this.active = false;
+      this.currentSession = null;
+      session.settled = true;
       onError?.('start-failed');
       return false;
     }
   }
 
   stop() {
-    if (this.recognition && this.active) {
+    const session = this.currentSession;
+    if (session && this.active) {
       try {
-        this.recognition.stop();
+        session.rec.stop();
       } catch {
         // Ignore stop errors
       }
@@ -93,13 +183,18 @@ export class VoiceRecognizer {
   }
 
   abort() {
-    if (this.recognition && this.active) {
+    const session = this.currentSession;
+    if (session) {
+      session.aborted = true;
+      session.settled = true;
       try {
-        this.recognition.abort();
+        session.rec.abort();
       } catch {
         // Ignore abort errors
       }
     }
+    this.currentSession = null;
+    this.recognition = null;
     this.active = false;
   }
 }
@@ -109,6 +204,8 @@ export class SpeechPlayer {
     this.currentUtterance = null;
     this.state = 'idle'; // 'idle' | 'speaking' | 'paused'
     this.onStateChange = null;
+    this.onErrorChange = null;
+    this.playbackId = 0;
   }
 
   getVoices() {
@@ -139,60 +236,100 @@ export class SpeechPlayer {
     return voices[0];
   }
 
-  speak(text, { lang = 'en', rate = 0.95, voiceURI = '', onState } = {}) {
-    if (!isTTSSupported() || !text || !text.trim()) return false;
+  speak(text, { lang = 'en', rate = 0.95, voiceURI = '', onState, onError } = {}) {
+    if (!isTTSSupported()) {
+      onError?.('unsupported');
+      return false;
+    }
+
+    const chunks = splitTextIntoChunks(text);
+    if (!chunks.length) return false;
 
     this.stop();
+    this.playbackId += 1;
+    const myPlaybackId = this.playbackId;
     this.onStateChange = onState || null;
+    this.onErrorChange = onError || null;
 
-    const utterance = new SpeechSynthesisUtterance(text.trim());
     const voice = this.pickBestVoice(lang, voiceURI);
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
-    } else {
-      utterance.lang = getSpeechLangCode(lang);
-    }
-    utterance.rate = rate;
-    utterance.pitch = 1.0;
+    const resolvedLang = voice ? voice.lang : getSpeechLangCode(lang);
 
-    utterance.onstart = () => {
-      this.state = 'speaking';
-      this.onStateChange?.('speaking');
+    const speakChunk = (index) => {
+      if (myPlaybackId !== this.playbackId) return;
+
+      if (index >= chunks.length) {
+        this.state = 'idle';
+        this.currentUtterance = null;
+        this.onStateChange?.('idle');
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(chunks[index]);
+      if (voice) utterance.voice = voice;
+      utterance.lang = resolvedLang;
+      utterance.rate = rate;
+      utterance.pitch = 1.0;
+
+      utterance.onstart = () => {
+        if (myPlaybackId !== this.playbackId) return;
+        this.state = 'speaking';
+        this.onStateChange?.('speaking');
+      };
+
+      utterance.onpause = () => {
+        if (myPlaybackId !== this.playbackId) return;
+        this.state = 'paused';
+        this.onStateChange?.('paused');
+      };
+
+      utterance.onresume = () => {
+        if (myPlaybackId !== this.playbackId) return;
+        this.state = 'speaking';
+        this.onStateChange?.('speaking');
+      };
+
+      utterance.onend = () => {
+        if (myPlaybackId !== this.playbackId) return;
+        // Stop cleanly if the player was canceled/idled before this event arrived.
+        if (this.state === 'idle') return;
+        speakChunk(index + 1);
+      };
+
+      utterance.onerror = (event) => {
+        if (myPlaybackId !== this.playbackId) return;
+        const errCode = event?.error || 'synthesis-failed';
+        this.state = 'idle';
+        this.currentUtterance = null;
+        this.onStateChange?.('idle');
+        if (errCode !== 'canceled' && errCode !== 'interrupted') {
+          this.onErrorChange?.(errCode);
+        }
+      };
+
+      this.currentUtterance = utterance;
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        this.state = 'idle';
+        this.currentUtterance = null;
+        this.onStateChange?.('idle');
+        this.onErrorChange?.('synthesis-failed');
+      }
     };
 
-    utterance.onpause = () => {
-      this.state = 'paused';
-      this.onStateChange?.('paused');
-    };
-
-    utterance.onresume = () => {
-      this.state = 'speaking';
-      this.onStateChange?.('speaking');
-    };
-
-    utterance.onend = () => {
-      this.state = 'idle';
-      this.currentUtterance = null;
-      this.onStateChange?.('idle');
-    };
-
-    utterance.onerror = () => {
-      this.state = 'idle';
-      this.currentUtterance = null;
-      this.onStateChange?.('idle');
-    };
-
-    this.currentUtterance = utterance;
     this.state = 'speaking';
     this.onStateChange?.('speaking');
-    window.speechSynthesis.speak(utterance);
+    speakChunk(0);
     return true;
   }
 
   pause() {
     if (isTTSSupported() && this.state === 'speaking') {
-      window.speechSynthesis.pause();
+      try {
+        window.speechSynthesis.pause();
+      } catch {
+        // Ignore browser pause errors
+      }
       this.state = 'paused';
       this.onStateChange?.('paused');
     }
@@ -200,15 +337,24 @@ export class SpeechPlayer {
 
   resume() {
     if (isTTSSupported() && this.state === 'paused') {
-      window.speechSynthesis.resume();
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // Ignore browser resume errors
+      }
       this.state = 'speaking';
       this.onStateChange?.('speaking');
     }
   }
 
   stop() {
+    this.playbackId += 1;
     if (isTTSSupported()) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
     }
     this.state = 'idle';
     this.currentUtterance = null;

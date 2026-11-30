@@ -159,6 +159,7 @@ export const translations = {
     speakingIndicator: 'Reading aloud...',
     pausedIndicator: 'Paused',
     ttsUnsupportedNotice: 'Text-to-speech is not supported in this browser.',
+    ttsErrorNotice: 'Unable to play speech right now. Please check your device audio or choose another voice.',
     sampleReadTextBtn: 'Load Sample Text',
     sampleReadText: 'Namaste! Welcome to SAHAJ. I can read messages, medicine instructions, or news aloud for you clearly and calmly.',
 
@@ -340,6 +341,7 @@ export const translations = {
     speakingIndicator: 'पढ़कर सुनाया जा रहा है...',
     pausedIndicator: 'रुका हुआ',
     ttsUnsupportedNotice: 'इस ब्राउज़र में टेक्स्ट-टू-स्पीच उपलब्ध नहीं है।',
+    ttsErrorNotice: 'अभी आवाज़ चलाने में समस्या आ रही है। कृपया डिवाइस की आवाज़ जाँचें या दूसरी आवाज़ चुनें।',
     sampleReadTextBtn: 'उदाहरण टेक्स्ट भरें',
     sampleReadText: 'नमस्ते! SAHAJ में आपका स्वागत है। मैं आपके लिए मैसेज, दवाई की जानकारी या कोई भी लेख साफ़ आवाज़ में पढ़कर सुना सकता हूँ।',
 
@@ -520,6 +522,7 @@ export const translations = {
     speakingIndicator: 'Padhkar sunaya ja raha hai...',
     pausedIndicator: 'Paused',
     ttsUnsupportedNotice: 'Is browser mein text-to-speech available nahi hai.',
+    ttsErrorNotice: 'Abhi speech play karne mein dikkat aa rahi hai. Please device audio check karein ya doosri voice chunein.',
     sampleReadTextBtn: 'Sample Text Daalein',
     sampleReadText: 'Namaste! SAHAJ mein aapka swagat hai. Main aapke liye messages, dawai ki jankari ya koi bhi text aaram se padhkar suna sakta hoon.',
 
