@@ -3,6 +3,8 @@
  * Note: Reminders start completely empty (no fake reminders as real user data).
  */
 
+import { getTodayISO } from './utils.js';
+
 const STORAGE_KEYS = {
   LANG: 'sahaj_language',
   ONBOARDED: 'sahaj_onboarded',
@@ -57,6 +59,17 @@ export function getReminderStatus(reminder, now = new Date()) {
   const ts = getReminderTimestamp(reminder?.date, reminder?.time);
   if (!Number.isNaN(ts) && ts < now.getTime()) return 'overdue';
   return 'upcoming';
+}
+
+export function findDueReminders(reminders, now = new Date()) {
+  const nowMs = now.getTime();
+  return (reminders || [])
+    .filter((item) => {
+      if (!item || item.completed || item.notifiedAt) return false;
+      const ts = getReminderTimestamp(item.date, item.time);
+      return !Number.isNaN(ts) && ts <= nowMs;
+    })
+    .sort((a, b) => getReminderTimestamp(a.date, a.time) - getReminderTimestamp(b.date, b.time));
 }
 
 export function normalizeReminderTitle(title) {
@@ -168,7 +181,7 @@ export function createStore(customStorage) {
       const item = {
         id: `rem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         title: String(title || '').trim(),
-        date: date || new Date().toISOString().slice(0, 10),
+        date: date || getTodayISO(),
         time: time || '09:00',
         language: ['en', 'hi', 'hinglish'].includes(language) ? language : 'en',
         completed: false,

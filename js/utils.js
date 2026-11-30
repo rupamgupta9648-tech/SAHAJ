@@ -43,3 +43,19 @@ export function formatFriendlyDate(dateISO, lang = 'en') {
     year: 'numeric'
   });
 }
+
+const VALIDATION_ERROR_KEYS = {
+  missing_title: 'reminderValidationMissingTitle',
+  invalid_date: 'reminderValidationInvalidDate',
+  invalid_time: 'reminderValidationInvalidTime',
+  past_datetime: 'reminderValidationPastDatetime',
+  duplicate: 'reminderValidationDuplicate'
+};
+
+/**
+ * Maps a store validation errorCode to a localized user-facing message.
+ */
+export function getReminderValidationMessage(lang, errorCode) {
+  const key = VALIDATION_ERROR_KEYS[errorCode];
+  return key ? t(lang, key) : '';
+}

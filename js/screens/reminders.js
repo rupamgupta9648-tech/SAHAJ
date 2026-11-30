@@ -1,6 +1,7 @@
 import { t } from '../i18n.js';
 import { icons } from '../icons.js';
-import { escapeHTML, formatFriendlyDate, formatTime12h } from '../utils.js';
+import { getReminderStatus } from '../store.js';
+import { escapeHTML, formatFriendlyDate, formatTime12h, getTodayISO } from '../utils.js';
 
 export function renderRemindersScreen({
   lang,
@@ -15,14 +16,24 @@ export function renderRemindersScreen({
     ? `<div class="reminders-list">
         ${reminders
           .map((item) => {
-            const isCompleted = Boolean(item.completed);
+            const status = getReminderStatus(item);
+            const isCompleted = status === 'completed';
+            const isOverdue = status === 'overdue';
+            const badgeClass = isCompleted ? 'completed' : isOverdue ? 'overdue' : 'upcoming';
+            const badgeIcon = isCompleted ? icons.checkCircle : isOverdue ? icons.alertCircle : icons.clock;
+            const badgeLabel = isCompleted
+              ? t(lang, 'statusCompleted')
+              : isOverdue
+                ? t(lang, 'statusOverdue')
+                : t(lang, 'statusUpcoming');
+
             return `
               <article class="surface-card reminder-card ${isCompleted ? 'is-completed' : ''}" data-reminder-id="${escapeHTML(item.id)}">
                 <div class="reminder-card-top">
                   <h2 class="reminder-title">${escapeHTML(item.title)}</h2>
-                  <span class="status-badge ${isCompleted ? 'completed' : 'upcoming'}">
-                    ${isCompleted ? icons.checkCircle : icons.clock}
-                    <span>${escapeHTML(isCompleted ? t(lang, 'statusCompleted') : t(lang, 'statusUpcoming'))}</span>
+                  <span class="status-badge ${badgeClass}">
+                    ${badgeIcon}
+                    <span>${escapeHTML(badgeLabel)}</span>
                   </span>
                 </div>
 
@@ -111,8 +122,7 @@ export function renderRemindersScreen({
 
 export function renderReminderModal({ lang, initialReminder = null, onSave, onClose, onSpeakInstead }) {
   const isEdit = Boolean(initialReminder);
-  const now = new Date();
-  const defaultDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const defaultDate = getTodayISO();
 
   return {
     html: `
@@ -126,7 +136,12 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
           </button>
         </div>
 
-        <form id="reminder-form" style="display:flex;flex-direction:column;gap:16px;">
+        <form id="reminder-form" style="display:flex;flex-direction:column;gap:16px;" novalidate>
+          <div id="reminder-form-error" class="notice-box error" role="alert" hidden>
+            ${icons.alertCircle}
+            <span id="reminder-form-error-text"></span>
+          </div>
+
           <div class="form-field">
             <label for="reminder-title-input" class="form-label">${escapeHTML(t(lang, 'reminderTitleLabel'))}</label>
             <input
@@ -139,7 +154,7 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
             />
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="reminder-form-grid">
             <div class="form-field">
               <label for="reminder-date-input" class="form-label">${escapeHTML(t(lang, 'reminderDateLabel'))}</label>
               <input
@@ -183,7 +198,21 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
     `,
     mount(modalRoot) {
       const titleInput = modalRoot.querySelector('#reminder-title-input');
+      const dateInput = modalRoot.querySelector('#reminder-date-input');
+      const timeInput = modalRoot.querySelector('#reminder-time-input');
+      const errorBox = modalRoot.querySelector('#reminder-form-error');
+      const errorText = modalRoot.querySelector('#reminder-form-error-text');
+
       titleInput?.focus();
+
+      const clearError = () => {
+        if (errorBox) errorBox.hidden = true;
+        if (errorText) errorText.textContent = '';
+      };
+
+      titleInput?.addEventListener('input', clearError);
+      dateInput?.addEventListener('input', clearError);
+      timeInput?.addEventListener('input', clearError);
 
       modalRoot.querySelector('#close-reminder-modal')?.addEventListener('click', onClose);
       modalRoot.querySelector('#cancel-reminder-modal')?.addEventListener('click', onClose);
@@ -191,11 +220,18 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
 
       modalRoot.querySelector('#reminder-form')?.addEventListener('submit', (e) => {
         e.preventDefault();
-        const title = titleInput?.value.trim();
-        const date = modalRoot.querySelector('#reminder-date-input')?.value;
-        const time = modalRoot.querySelector('#reminder-time-input')?.value;
-        if (title) {
-          onSave({ title, date, time });
+        const title = titleInput?.value.trim() || '';
+        const date = dateInput?.value || '';
+        const time = timeInput?.value || '';
+
+        const result = onSave({ title, date, time });
+        if (result && result.valid === false) {
+          if (errorText) errorText.textContent = result.message || '';
+          if (errorBox) errorBox.hidden = false;
+
+          if (result.field === 'title') titleInput?.focus();
+          else if (result.field === 'date') dateInput?.focus();
+          else if (result.field === 'time') timeInput?.focus();
         }
       });
     }

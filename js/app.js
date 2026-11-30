@@ -1,19 +1,26 @@
 import { LANGUAGES, getLangMeta, t } from './i18n.js';
 import { icons } from './icons.js';
-import { store } from './store.js';
-import { escapeHTML, formatFriendlyDate, formatTime12h } from './utils.js';
+import { findDueReminders, store, validateReminderInput } from './store.js';
+import {
+  escapeHTML,
+  formatFriendlyDate,
+  formatTime12h,
+  getReminderValidationMessage,
+  getTodayISO
+} from './utils.js';
 import {
   isSpeechRecognitionSupported,
   speechPlayer,
   voiceRecognizer
 } from './speech.js';
-import { parseVoiceCommand } from './intentParser.js';
+import { parseReminderClarification, parseVoiceCommand } from './intentParser.js';
 
 import { renderWelcomeScreen } from './screens/welcome.js';
 import { renderLanguageScreen } from './screens/language.js';
 import { renderHomeScreen } from './screens/home.js';
 import { renderVoiceScreen } from './screens/voice.js';
 import { renderMessageReviewScreen } from './screens/messageReview.js';
+import { renderReminderReviewScreen } from './screens/reminderReview.js';
 import { renderRemindersScreen, renderReminderModal } from './screens/reminders.js';
 import { renderReadAloudScreen } from './screens/readAloud.js';
 import { renderHelpScreen } from './screens/help.js';
@@ -24,6 +31,7 @@ const VALID_SCREENS = new Set([
   'home',
   'voice',
   'message-review',
+  'reminder-review',
   'reminders',
   'read-aloud',
   'help'
@@ -31,6 +39,7 @@ const VALID_SCREENS = new Set([
 
 const SESSION_KEYS = {
   DRAFT: 'sahaj_session_message_draft',
+  REMINDER_DRAFT: 'sahaj_session_reminder_draft',
   READ_ALOUD_TEXT: 'sahaj_session_read_aloud_text'
 };
 
@@ -80,6 +89,7 @@ function buildHash(screen, topicId = null) {
 }
 
 const initialDraft = readSessionJSON(SESSION_KEYS.DRAFT, null);
+const initialReminderDraft = readSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
 const initialReadText = readSessionJSON(SESSION_KEYS.READ_ALOUD_TEXT, '');
 
 const appState = {
@@ -95,6 +105,7 @@ const appState = {
     errorNotice: '',
     assistantReply: '',
     createdReminder: null,
+    reminderDraft: null,
     showFallback: !isSpeechRecognitionSupported(),
     hasProcessedCurrentSession: false
   },
@@ -104,6 +115,14 @@ const appState = {
     draft: initialDraft,
     isEditing: false,
     isSent: false
+  },
+
+  // Reminder review state
+  reminderReview: {
+    draft: initialReminderDraft,
+    isEditing: false,
+    isSaved: false,
+    validationError: ''
   },
 
   // Read aloud state
@@ -127,6 +146,7 @@ const headerEl = document.getElementById('app-header');
 const mainEl = document.getElementById('main-content');
 const navEl = document.getElementById('bottom-nav');
 const modalRoot = document.getElementById('modal-root');
+const alertRoot = document.getElementById('reminder-alert-root');
 const announcerEl = document.getElementById('sr-announcer');
 const toastContainer = document.getElementById('toast-container');
 const skipLink = document.getElementById('skip-link');
@@ -136,6 +156,8 @@ let processingTimer = null;
 let stopFallbackTimer = null;
 let voiceSessionToken = 0;
 let activeModalClose = null;
+let activeAlertClose = null;
+let activeAlertReminderId = null;
 
 function announce(message) {
   if (!announcerEl) return;
@@ -305,6 +327,7 @@ function resetVoiceState({
     errorNotice: '',
     assistantReply: '',
     createdReminder: null,
+    reminderDraft: null,
     showFallback,
     hasProcessedCurrentSession: false
   };
@@ -359,6 +382,14 @@ function navigateTo(screen, { focusMain = true, replace = false, fromHashChange 
       : null;
 
   if (resolvedScreen === 'message-review' && !appState.messageReview.draft) {
+    return navigateTo(store.isOnboarded() ? 'home' : 'welcome', {
+      focusMain,
+      replace: true,
+      fromHashChange: false
+    });
+  }
+
+  if (resolvedScreen === 'reminder-review' && !appState.reminderReview.draft) {
     return navigateTo(store.isOnboarded() ? 'home' : 'welcome', {
       focusMain,
       replace: true,
@@ -422,7 +453,9 @@ function beginListening() {
   appState.voice.micState = 'listening';
   appState.voice.statusText = t(appState.lang, 'listeningStatus');
   appState.voice.errorNotice = '';
-  appState.voice.assistantReply = '';
+  if (!appState.voice.reminderDraft) {
+    appState.voice.assistantReply = '';
+  }
   appState.voice.createdReminder = null;
   appState.voice.hasProcessedCurrentSession = false;
   render();
@@ -517,6 +550,162 @@ function stopListeningAndResolve() {
   }
 }
 
+function getValidationField(errorCode) {
+  if (errorCode === 'missing_title') return 'title';
+  if (errorCode === 'invalid_date' || errorCode === 'past_datetime') return 'date';
+  if (errorCode === 'invalid_time') return 'time';
+  return 'title';
+}
+
+function validateReminderDraft(draft, lang, ignoreId = null) {
+  const result = validateReminderInput(
+    {
+      title: draft?.title || '',
+      date: draft?.date || '',
+      time: draft?.time || ''
+    },
+    {
+      existingReminders: store.getReminders(),
+      ignoreId,
+      allowPast: false
+    }
+  );
+  if (result.valid) {
+    return { valid: true, errorCode: null, message: '', field: null };
+  }
+  return {
+    valid: false,
+    errorCode: result.errorCode,
+    message: getReminderValidationMessage(lang, result.errorCode),
+    field: getValidationField(result.errorCode)
+  };
+}
+
+function buildReminderClarificationPrompt(parsed, lang) {
+  if (parsed.invalidTime) {
+    return t(lang, 'reminderValidationInvalidTime');
+  }
+  if (parsed.invalidDate) {
+    return t(lang, 'reminderValidationInvalidDate');
+  }
+
+  const missing = parsed.missingFields || [];
+  const hasTitle = !missing.includes('title') && Boolean(parsed.title);
+  const hasDate = !missing.includes('date') && Boolean(parsed.date);
+  const hasTime = !missing.includes('time') && Boolean(parsed.time);
+
+  if (!hasTitle && !hasDate && !hasTime) {
+    return t(lang, 'clarifyAskAll');
+  }
+  if (!hasTitle) {
+    return t(lang, 'clarifyAskTitle');
+  }
+  if (!hasDate && !hasTime) {
+    return t(lang, 'clarifyAskDateTime').replace('{title}', parsed.title);
+  }
+  if (!hasDate) {
+    return t(lang, 'clarifyAskDate').replace('{title}', parsed.title);
+  }
+  return t(lang, 'clarifyAskTime')
+    .replace('{title}', parsed.title)
+    .replace('{date}', formatFriendlyDate(parsed.date, lang));
+}
+
+function enterVoiceClarification(draft, promptText, errorText = '') {
+  appState.voice.reminderDraft = {
+    title: draft?.title || '',
+    date: draft?.date || null,
+    time: draft?.time || null,
+    periodHint: draft?.periodHint || null,
+    language: draft?.language || appState.lang
+  };
+  appState.voice.micState = errorText ? 'error' : 'idle';
+  appState.voice.statusText = t(appState.lang, 'clarifyReminderHeading');
+  appState.voice.errorNotice = errorText;
+  appState.voice.assistantReply = promptText;
+  appState.voice.createdReminder = null;
+  appState.voice.showFallback = true;
+  appState.voice.hasProcessedCurrentSession = false;
+  render();
+  announce(errorText ? `${errorText} ${promptText}` : promptText);
+  speechPlayer.speak(errorText ? `${errorText} ${promptText}` : promptText, { lang: appState.lang });
+}
+
+function openReminderReviewFromDraft(draft, validationError = '') {
+  const cleanDraft = {
+    title: String(draft.title || '').trim(),
+    date: draft.date,
+    time: draft.time,
+    language: draft.language || appState.lang
+  };
+  appState.voice.reminderDraft = null;
+  appState.reminderReview = {
+    draft: cleanDraft,
+    isEditing: false,
+    isSaved: false,
+    validationError
+  };
+  writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, cleanDraft);
+  navigateTo('reminder-review');
+}
+
+function handleParsedReminder(parsed) {
+  const missing = parsed.missingFields || [];
+  if (missing.length > 0 || parsed.invalidTime || parsed.invalidDate) {
+    const prompt = buildReminderClarificationPrompt(parsed, appState.lang);
+    const errText = parsed.invalidTime
+      ? t(appState.lang, 'reminderValidationInvalidTime')
+      : parsed.invalidDate
+        ? t(appState.lang, 'reminderValidationInvalidDate')
+        : '';
+    enterVoiceClarification(parsed, prompt, errText);
+    return;
+  }
+
+  const validation = validateReminderDraft(parsed, appState.lang);
+  if (!validation.valid) {
+    if (validation.errorCode === 'past_datetime') {
+      const todayISO = getTodayISO();
+      const keptDate = parsed.date >= todayISO ? parsed.date : null;
+      const nextDraft = {
+        title: parsed.title,
+        date: keptDate,
+        time: null,
+        periodHint: null,
+        language: parsed.language || appState.lang
+      };
+      const followUp = buildReminderClarificationPrompt(
+        {
+          ...nextDraft,
+          missingFields: keptDate ? ['time'] : ['date', 'time'],
+          invalidTime: false,
+          invalidDate: false
+        },
+        appState.lang
+      );
+      enterVoiceClarification(nextDraft, followUp, validation.message);
+      return;
+    }
+
+    if (validation.errorCode === 'duplicate') {
+      openReminderReviewFromDraft(parsed, validation.message);
+      return;
+    }
+
+    const followUp = buildReminderClarificationPrompt(
+      {
+        ...parsed,
+        missingFields: parsed.title ? ['date', 'time'] : ['title', 'date', 'time']
+      },
+      appState.lang
+    );
+    enterVoiceClarification(parsed, followUp, validation.message);
+    return;
+  }
+
+  openReminderReviewFromDraft(parsed, '');
+}
+
 function processVoiceCommand(rawText, token = voiceSessionToken) {
   const cleanText = (rawText || '').trim();
   if (!cleanText || appState.voice.hasProcessedCurrentSession) return;
@@ -532,6 +721,17 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
   clearTimeout(processingTimer);
   processingTimer = setTimeout(() => {
     if (token !== voiceSessionToken || appState.screen !== 'voice') return;
+
+    if (appState.voice.reminderDraft) {
+      if (/^(cancel|stop|never\s*mind|radd|रद्द|छोड़ो|band\s*karo)\b/i.test(cleanText)) {
+        resetVoiceState({ preserveTranscript: false });
+        navigateTo('home');
+        return;
+      }
+      const merged = parseReminderClarification(cleanText, appState.voice.reminderDraft, appState.lang);
+      handleParsedReminder(merged);
+      return;
+    }
 
     const parsed = parseVoiceCommand(cleanText, appState.lang);
 
@@ -551,20 +751,7 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
     }
 
     if (parsed.intent === 'create_reminder') {
-      const created = store.addReminder({
-        title: parsed.title,
-        date: parsed.date,
-        time: parsed.time
-      });
-      const friendlyWhen = `${formatFriendlyDate(created.date, appState.lang)}, ${formatTime12h(created.time)}`;
-      const confirmText = `${t(appState.lang, 'voiceCreatedReminderPrefix')} ${created.title} (${friendlyWhen}).`;
-
-      appState.voice.micState = 'success';
-      appState.voice.statusText = t(appState.lang, 'successStatus');
-      appState.voice.assistantReply = confirmText;
-      appState.voice.createdReminder = created;
-      render();
-      speechPlayer.speak(confirmText, { lang: appState.lang });
+      handleParsedReminder(parsed);
       return;
     }
 
@@ -681,14 +868,12 @@ function openReminderModal(existingReminder = null) {
     activeModalClose = null;
 
     if (restoreFocus) {
-      requestAnimationFrame(() => {
-        if (triggerEl && document.contains(triggerEl)) {
-          triggerEl.focus();
-        } else {
-          const fallbackEl = mainEl.querySelector(fallbackSelector);
-          fallbackEl?.focus();
-        }
-      });
+      if (triggerEl && document.contains(triggerEl)) {
+        triggerEl.focus();
+      } else {
+        const fallbackEl = mainEl.querySelector(fallbackSelector);
+        fallbackEl?.focus();
+      }
     }
   };
 
@@ -705,11 +890,24 @@ function openReminderModal(existingReminder = null) {
       startVoiceSession();
     },
     onSave: ({ title, date, time }) => {
+      const validation = validateReminderDraft(
+        { title, date, time },
+        appState.lang,
+        existingReminder?.id || null
+      );
+      if (!validation.valid) {
+        return {
+          valid: false,
+          message: validation.message,
+          field: validation.field
+        };
+      }
+
       if (existingReminder) {
         store.updateReminder(existingReminder.id, { title, date, time });
         showToast(t(appState.lang, 'reminderUpdatedToast'));
       } else {
-        store.addReminder({ title, date, time });
+        store.addReminder({ title, date, time, language: appState.lang });
         showToast(t(appState.lang, 'reminderAddedToast'));
       }
       close({ restoreFocus: false });
@@ -717,6 +915,7 @@ function openReminderModal(existingReminder = null) {
       requestAnimationFrame(() => {
         mainEl.querySelector(fallbackSelector)?.focus();
       });
+      return { valid: true };
     }
   });
 
@@ -854,6 +1053,108 @@ function renderCurrentScreen() {
           navigateTo('home');
         }
       });
+
+    case 'reminder-review': {
+      const liveValidationError = appState.reminderReview.validationError && appState.reminderReview.draft
+        ? validateReminderDraft(appState.reminderReview.draft, lang).message
+        : '';
+      return renderReminderReviewScreen({
+        lang,
+        draft: appState.reminderReview.draft,
+        isEditing: appState.reminderReview.isEditing,
+        isSaved: appState.reminderReview.isSaved,
+        validationError: liveValidationError,
+        onBack: () => {
+          speechPlayer.stop();
+          if (appState.previousScreen === 'voice' && window.history.length > 1) {
+            window.history.back();
+          } else {
+            navigateTo('voice');
+          }
+        },
+        onToggleEdit: (editing) => {
+          appState.reminderReview.isEditing = editing;
+          if (!editing && appState.reminderReview.draft) {
+            const check = validateReminderDraft(appState.reminderReview.draft, lang);
+            appState.reminderReview.validationError = check.valid ? '' : check.message;
+          }
+          render();
+        },
+        onSaveEdit: (updatedDraft) => {
+          const nextDraft = {
+            ...appState.reminderReview.draft,
+            ...updatedDraft
+          };
+          const check = validateReminderDraft(nextDraft, lang);
+          appState.reminderReview.draft = nextDraft;
+          writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, nextDraft);
+          if (!check.valid) {
+            appState.reminderReview.validationError = check.message;
+            appState.reminderReview.isEditing = true;
+            render();
+            return;
+          }
+          appState.reminderReview.validationError = '';
+          appState.reminderReview.isEditing = false;
+          render();
+        },
+        onListen: () => {
+          const d = appState.reminderReview.draft;
+          if (!d) return;
+          const spoken = t(lang, 'reminderReviewSpoken')
+            .replace('{title}', d.title)
+            .replace('{date}', formatFriendlyDate(d.date, lang))
+            .replace('{time}', formatTime12h(d.time));
+          speechPlayer.speak(spoken, { lang });
+        },
+        onConfirmSave: () => {
+          const d = appState.reminderReview.draft;
+          if (!d) return;
+          const check = validateReminderDraft(d, lang);
+          if (!check.valid) {
+            appState.reminderReview.validationError = check.message;
+            render();
+            announce(check.message);
+            return;
+          }
+          const created = store.addReminder({
+            title: d.title,
+            date: d.date,
+            time: d.time,
+            language: d.language || lang
+          });
+          appState.reminderReview.draft = created;
+          appState.reminderReview.isSaved = true;
+          appState.reminderReview.isEditing = false;
+          appState.reminderReview.validationError = '';
+          writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
+          render();
+          const whenText = `${formatFriendlyDate(created.date, lang)}, ${formatTime12h(created.time)}`;
+          const spoken = t(lang, 'reminderSavedSpoken')
+            .replace('{when}', whenText)
+            .replace('{title}', created.title);
+          speechPlayer.speak(spoken, { lang });
+        },
+        onCancel: () => {
+          speechPlayer.stop();
+          appState.reminderReview = { draft: null, isEditing: false, isSaved: false, validationError: '' };
+          writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
+          navigateTo('home');
+        },
+        onViewReminders: () => {
+          speechPlayer.stop();
+          appState.reminderReview = { draft: null, isEditing: false, isSaved: false, validationError: '' };
+          writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
+          navigateTo('reminders');
+        },
+        onBackHome: () => {
+          speechPlayer.stop();
+          appState.reminderReview = { draft: null, isEditing: false, isSaved: false, validationError: '' };
+          writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
+          navigateTo('home');
+        }
+      });
+    }
 
     case 'reminders':
       return renderRemindersScreen({
@@ -1048,9 +1349,128 @@ window.addEventListener('hashchange', () => {
   });
 });
 
+function showReminderAlert(reminder) {
+  if (!alertRoot || !reminder || activeAlertReminderId) return;
+
+  const lang = appState.lang;
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  activeAlertReminderId = reminder.id;
+
+  const friendlyDate = formatFriendlyDate(reminder.date, lang);
+  const friendlyTime = formatTime12h(reminder.time);
+  const spokenText = t(lang, 'reminderAlertSpoken')
+    .replace('{title}', reminder.title)
+    .replace('{time}', friendlyTime);
+
+  const handleAlertKeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAlert({ restoreFocus: true });
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusables = getFocusableElements(alertRoot);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || !alertRoot.contains(document.activeElement)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last || !alertRoot.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  const closeAlert = ({ restoreFocus = true } = {}) => {
+    alertRoot.removeEventListener('keydown', handleAlertKeydown);
+    alertRoot.hidden = true;
+    alertRoot.innerHTML = '';
+    activeAlertClose = null;
+    activeAlertReminderId = null;
+    if (restoreFocus && triggerEl && document.contains(triggerEl)) {
+      triggerEl.focus();
+    }
+    setTimeout(checkDueReminders, 200);
+  };
+
+  activeAlertClose = closeAlert;
+  alertRoot.hidden = false;
+  alertRoot.innerHTML = `
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="reminder-alert-title" aria-describedby="reminder-alert-body">
+      <div class="screen-top-bar" style="margin-bottom:16px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="status-badge upcoming" aria-hidden="true">${icons.bell}</span>
+          <h2 id="reminder-alert-title" class="heading-section">${escapeHTML(t(lang, 'reminderAlertHeading'))}</h2>
+        </div>
+        <button type="button" id="close-alert-btn" class="btn btn-ghost btn-sm" aria-label="${escapeHTML(t(lang, 'dismissAlertBtn'))}">
+          ${icons.x}
+        </button>
+      </div>
+
+      <div id="reminder-alert-body" class="surface-lavender" style="display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
+        <div class="text-important">${escapeHTML(reminder.title)}</div>
+        <div class="reminder-meta">
+          <span class="reminder-meta-item">${icons.calendar}<span>${escapeHTML(friendlyDate)}</span></span>
+          <span class="reminder-meta-item">${icons.clock}<span>${escapeHTML(friendlyTime)}</span></span>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <button type="button" id="alert-complete-btn" class="btn btn-success btn-full">
+          ${icons.check}
+          <span>${escapeHTML(t(lang, 'markComplete'))}</span>
+        </button>
+        <button type="button" id="alert-dismiss-btn" class="btn btn-secondary btn-full">
+          <span>${escapeHTML(t(lang, 'dismissAlertBtn'))}</span>
+        </button>
+      </div>
+    </div>
+  `;
+
+  alertRoot.addEventListener('keydown', handleAlertKeydown);
+  alertRoot.querySelector('#close-alert-btn')?.addEventListener('click', () => closeAlert({ restoreFocus: true }));
+  alertRoot.querySelector('#alert-dismiss-btn')?.addEventListener('click', () => closeAlert({ restoreFocus: true }));
+  alertRoot.querySelector('#alert-complete-btn')?.addEventListener('click', () => {
+    store.updateReminder(reminder.id, { completed: true });
+    closeAlert({ restoreFocus: true });
+    if (appState.screen === 'reminders') {
+      render();
+    }
+  });
+
+  alertRoot.querySelector('#alert-complete-btn')?.focus();
+  announce(spokenText);
+
+  const isActivelyListening = appState.screen === 'voice' && appState.voice.micState === 'listening';
+  if (!isActivelyListening) {
+    speechPlayer.speak(spokenText, { lang });
+  }
+}
+
+function checkDueReminders() {
+  if (activeAlertReminderId) return;
+  const due = findDueReminders(store.getReminders(), new Date());
+  if (!due.length) return;
+
+  const nextDue = due[0];
+  store.markReminderNotified(nextDue.id);
+  showReminderAlert(nextDue);
+  if (appState.screen === 'reminders') {
+    render();
+  }
+}
+
 // Global keyboard accessibility (Escape closes modals or cancels voice)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (activeAlertClose) {
+      activeAlertClose({ restoreFocus: true });
+      return;
+    }
     if (activeModalClose) {
       activeModalClose({ restoreFocus: true });
       return;
@@ -1073,6 +1493,19 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   };
 }
 
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkDueReminders();
+    }
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('focus', checkDueReminders);
+  setInterval(checkDueReminders, 15000);
+}
+
 function initApp() {
   const initialRoute = parseHashRoute(window.location.hash);
   let targetScreen = store.isOnboarded() ? 'home' : 'welcome';
@@ -1089,6 +1522,10 @@ function initApp() {
     targetScreen = store.isOnboarded() ? 'home' : 'welcome';
   }
 
+  if (targetScreen === 'reminder-review' && !appState.reminderReview.draft) {
+    targetScreen = store.isOnboarded() ? 'home' : 'welcome';
+  }
+
   if (targetScreen === 'voice') {
     resetVoiceState({ micState: 'idle', preserveTranscript: false });
   }
@@ -1097,6 +1534,7 @@ function initApp() {
   appState.help.selectedTopicId = targetScreen === 'help' ? targetTopicId : null;
   syncBrowserHash(targetScreen, { replace: true, topicId: appState.help.selectedTopicId });
   render();
+  checkDueReminders();
 }
 
 initApp();

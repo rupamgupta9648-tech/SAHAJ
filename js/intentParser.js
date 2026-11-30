@@ -171,6 +171,7 @@ function parseTimeFromText(text, now = new Date()) {
     return {
       time24: `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
       matchedFragment: hindiMatch[0],
+      hasExplicitPeriod: Boolean(period),
       isValid: true
     };
   }
@@ -197,6 +198,7 @@ function parseTimeFromText(text, now = new Date()) {
       return {
         time24: `${String(hour).padStart(2, '0')}:00`,
         matchedFragment: hindiWordMatch[0],
+        hasExplicitPeriod: Boolean(period),
         isValid: true
       };
     }
@@ -213,6 +215,7 @@ function parseTimeFromText(text, now = new Date()) {
     return {
       time24: `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
       matchedFragment: time24Match[0],
+      hasExplicitPeriod: false,
       isValid: true
     };
   }
@@ -246,8 +249,6 @@ function parseTimeFromText(text, now = new Date()) {
 }
 
 function parseDateFromText(text, now = new Date()) {
-  const lower = text.toLowerCase();
-
   // ISO YYYY-MM-DD
   const isoMatch = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
   if (isoMatch) {
@@ -268,13 +269,13 @@ function parseDateFromText(text, now = new Date()) {
   }
 
   // Tomorrow / kal / कल
-  const tmrMatch = lower.match(/\b(tomorrow|kal)\b/i) || text.match(/कल/);
+  const tmrMatch = text.match(/\b(tomorrow|kal)\b/i) || text.match(/कल/);
   if (tmrMatch) {
     return { dateISO: getLocalDateISO(1, now), hasWord: true, matchedFragment: tmrMatch[0], isValid: true };
   }
 
   // Today / aaj / आज / tonight
-  const todayMatch = lower.match(/\b(today|tonight|aaj)\b/i) || text.match(/आज/);
+  const todayMatch = text.match(/\b(today|tonight|aaj)\b/i) || text.match(/आज/);
   if (todayMatch) {
     return { dateISO: getLocalDateISO(0, now), hasWord: true, matchedFragment: todayMatch[0], isValid: true };
   }
@@ -332,15 +333,30 @@ function cleanReminderTitle(raw, fragmentsToRemove = []) {
     .replace(/(रिमाइंडर\s*(लगाओ|जोड़ो|सेट करो)|याद\s*(दिलाना|दिलाओ)|आज|कल|परसों|के लिए|मुझे)/g, ' ')
     .replace(/\b(subah|dopahar|shaam|sham|raat)\s*(ko|mein)?\b/gi, ' ')
     .replace(/(सुबह|दोपहर|शाम|रात)\s*(को|में)?/g, ' ')
-    .replace(/^\s*(to|for|at|on|about|ki|ka|ke|को|का|की)\s+/i, ' ')
-    .replace(/\s+(to|for|at|on|ka|ke|ki|को|का|की)\s*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.:;।-]+|[\s,.:;।-]+$/g, '')
     .replace(/\s+(at|on|for)\s+(?=(at|on|for|$))/gi, ' ')
+    .replace(/^\s*(to|for|at|on|about|ki|ka|ke|को|का|की)\s+/i, ' ')
+    .replace(/(?:\s+(?:to|for|at|on|ka|ke|ki|को|का|की))+\s*$/i, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[\s,.:;।-]+|[\s,.:;।-]+$/g, '')
     .trim();
 
   if (!title) return '';
   return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+function applyPeriodHintToTime(time24, periodHint) {
+  if (!time24 || !periodHint) return time24;
+  const [hStr, mStr] = time24.split(':');
+  let hour = parseInt(hStr, 10);
+  if (Number.isNaN(hour)) return time24;
+  if ((periodHint === 'evening' || periodHint === 'night') && hour >= 1 && hour < 12) {
+    hour += 12;
+  } else if (periodHint === 'afternoon' && hour >= 1 && hour <= 6) {
+    hour += 12;
+  }
+  return `${String(hour).padStart(2, '0')}:${mStr}`;
 }
 
 export function parseReminderClarification(replyText, existingDraft, uiLang = 'en', now = new Date()) {
@@ -354,15 +370,17 @@ export function parseReminderClarification(replyText, existingDraft, uiLang = 'e
   };
 
   if (!text) {
+    const missingFields = getMissingReminderFields(base);
     return {
       ...base,
-      missingFields: getMissingReminderFields(base),
+      missingFields,
+      needsClarification: missingFields.length > 0,
       invalidTime: false,
       invalidDate: false
     };
   }
 
-  const parsedTime = parseTimeFromText(text, now);
+  let parsedTime = parseTimeFromText(text, now);
   const parsedDate = parseDateFromText(text, now);
 
   let nextDate = base.date;
@@ -371,21 +389,45 @@ export function parseReminderClarification(replyText, existingDraft, uiLang = 'e
   let invalidTime = false;
   let invalidDate = false;
 
-  if (parsedTime) {
-    if (parsedTime.isValid === false) {
-      invalidTime = true;
-    } else {
-      if (parsedTime.time24) nextTime = parsedTime.time24;
-      if (parsedTime.periodHint) nextPeriod = parsedTime.periodHint;
-      if (parsedTime.relativeDateISO && !nextDate) nextDate = parsedTime.relativeDateISO;
-    }
-  }
-
   if (parsedDate.hasWord) {
     if (parsedDate.isValid === false) {
       invalidDate = true;
     } else if (parsedDate.dateISO) {
       nextDate = parsedDate.dateISO;
+    }
+  }
+
+  // In clarification mode, accept a bare hour (e.g. "8" or "at 8") when time is still missing.
+  if (!parsedTime && !nextTime && base.title) {
+    const remainder = (parsedDate.matchedFragment ? text.replace(parsedDate.matchedFragment, ' ') : text).trim();
+    const bareHour = remainder.match(/^(?:at\s+)?(\d{1,2})(?:\s*(?:ko|par|on))?$/i);
+    if (bareHour) {
+      const hour = parseInt(bareHour[1], 10);
+      if (hour >= 0 && hour <= 23) {
+        parsedTime = {
+          time24: `${String(hour).padStart(2, '0')}:00`,
+          matchedFragment: bareHour[0],
+          hasExplicitPeriod: false,
+          isValid: true
+        };
+      } else {
+        parsedTime = { isValid: false, invalidReason: 'invalid_time', matchedFragment: bareHour[0] };
+      }
+    }
+  }
+
+  if (parsedTime) {
+    if (parsedTime.isValid === false) {
+      invalidTime = true;
+    } else {
+      if (parsedTime.periodHint) nextPeriod = parsedTime.periodHint;
+      if (parsedTime.time24) {
+        nextTime =
+          parsedTime.hasExplicitPeriod === false && nextPeriod
+            ? applyPeriodHintToTime(parsedTime.time24, nextPeriod)
+            : parsedTime.time24;
+      }
+      if (parsedTime.relativeDateISO && !nextDate) nextDate = parsedTime.relativeDateISO;
     }
   }
 
@@ -406,9 +448,11 @@ export function parseReminderClarification(replyText, existingDraft, uiLang = 'e
     language: base.language
   };
 
+  const missingFields = getMissingReminderFields(merged);
   return {
     ...merged,
-    missingFields: getMissingReminderFields(merged),
+    missingFields,
+    needsClarification: missingFields.length > 0 || invalidTime || invalidDate,
     invalidTime,
     invalidDate
   };

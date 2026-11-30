@@ -1,6 +1,6 @@
 import { t } from '../i18n.js';
 import { icons } from '../icons.js';
-import { escapeHTML } from '../utils.js';
+import { escapeHTML, formatFriendlyDate, formatTime12h } from '../utils.js';
 import { renderMicButton } from '../components/micButton.js';
 import { isSpeechRecognitionSupported } from '../speech.js';
 
@@ -10,12 +10,13 @@ import { isSpeechRecognitionSupported } from '../speech.js';
  */
 export function renderVoiceScreen({
   lang,
-  micState, // 'listening' | 'processing' | 'success' | 'error'
+  micState, // 'idle' | 'listening' | 'processing' | 'success' | 'error'
   transcript,
   statusText,
   errorNotice,
   assistantReply,
   createdReminder,
+  reminderDraft = null,
   showFallback,
   onBack,
   onMicTap,
@@ -28,10 +29,11 @@ export function renderVoiceScreen({
   onOpenReadAloud
 }) {
   const speechSupported = isSpeechRecognitionSupported();
-  const samplePhrases = t(lang, 'samplePhrases') || [];
+  const isClarifying = Boolean(reminderDraft);
+  const samplePhrases = (isClarifying ? t(lang, 'clarifySamplePhrases') : t(lang, 'samplePhrases')) || [];
 
   let headingText = t(lang, 'listeningHeading');
-  if (micState === 'idle') headingText = t(lang, 'micTapAndSpeak');
+  if (micState === 'idle') headingText = isClarifying ? t(lang, 'clarifyReminderHeading') : t(lang, 'micTapAndSpeak');
   else if (micState === 'processing') headingText = t(lang, 'processingStatus');
   else if (micState === 'success') headingText = t(lang, 'successStatus');
   else if (micState === 'error') headingText = t(lang, 'errorStatus');
@@ -42,6 +44,14 @@ export function renderVoiceScreen({
       : micState === 'idle'
         ? t(lang, 'micAriaIdle')
         : t(lang, 'retry');
+
+  const chipsTitle = isClarifying ? t(lang, 'clarifyHintChipsTitle') : t(lang, 'samplesTitle');
+  const inputInitialValue = isClarifying ? '' : (transcript || '');
+
+  const draftSummaryParts = [];
+  if (reminderDraft?.title) draftSummaryParts.push(`${t(lang, 'labelReminderTask')}: ${reminderDraft.title}`);
+  if (reminderDraft?.date) draftSummaryParts.push(`${t(lang, 'labelReminderDate')}: ${formatFriendlyDate(reminderDraft.date, lang)}`);
+  if (reminderDraft?.time) draftSummaryParts.push(`${t(lang, 'labelReminderTime')}: ${formatTime12h(reminderDraft.time)}`);
 
   const chipsHtml = samplePhrases
     .map(
@@ -97,6 +107,11 @@ export function renderVoiceScreen({
             ${createdReminder ? icons.checkCircle : icons.volume}
             <div style="display:flex;flex-direction:column;gap:10px;width:100%;">
               <span class="text-important">${escapeHTML(assistantReply)}</span>
+              ${draftSummaryParts.length ? `
+                <div class="text-support" style="font-weight:600;">
+                  ${escapeHTML(draftSummaryParts.join(' · '))}
+                </div>
+              ` : ''}
               ${createdReminder ? `
                 <div>
                   <button type="button" id="voice-view-reminders-btn" class="btn btn-soft btn-sm">
@@ -147,7 +162,7 @@ export function renderVoiceScreen({
                 type="text"
                 class="form-input"
                 placeholder="${escapeHTML(t(lang, 'typeCommandPlaceholder'))}"
-                value="${escapeHTML(transcript || '')}"
+                value="${escapeHTML(inputInitialValue)}"
               />
               <div style="display:flex;flex-wrap:wrap;gap:10px;">
                 <button type="submit" class="btn btn-primary btn-sm" style="flex:1 1 160px;">
@@ -161,7 +176,7 @@ export function renderVoiceScreen({
             </form>
 
             <div>
-              <p class="text-support" style="margin-bottom:10px;font-weight:600;">${escapeHTML(t(lang, 'samplesTitle'))}</p>
+              <p class="text-support" style="margin-bottom:10px;font-weight:600;">${escapeHTML(chipsTitle)}</p>
               <div class="sample-phrases-list">
                 ${chipsHtml}
               </div>

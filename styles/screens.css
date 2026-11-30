@@ -457,6 +457,18 @@
   margin-bottom: 4px;
 }
 
+.reminder-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 480px) {
+  .reminder-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* 7. READ TEXT ALOUD SCREEN */
 .read-aloud-screen {
   gap: 20px;

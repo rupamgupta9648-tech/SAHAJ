@@ -1,13 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseVoiceCommand } from '../js/intentParser.js';
-import { createStore } from '../js/store.js';
+import { parseReminderClarification, parseVoiceCommand } from '../js/intentParser.js';
+import {
+  createStore,
+  findDueReminders,
+  getReminderStatus,
+  isDuplicateReminder,
+  isPastDateTime,
+  validateReminderInput
+} from '../js/store.js';
 import { splitTextIntoChunks } from '../js/speech.js';
+import { getReminderValidationMessage } from '../js/utils.js';
 import { renderWelcomeScreen } from '../js/screens/welcome.js';
 import { renderLanguageScreen } from '../js/screens/language.js';
 import { renderHomeScreen } from '../js/screens/home.js';
 import { renderVoiceScreen } from '../js/screens/voice.js';
 import { renderMessageReviewScreen } from '../js/screens/messageReview.js';
+import { renderReminderReviewScreen } from '../js/screens/reminderReview.js';
 import { renderRemindersScreen, renderReminderModal } from '../js/screens/reminders.js';
 import { renderReadAloudScreen } from '../js/screens/readAloud.js';
 import { renderHelpScreen } from '../js/screens/help.js';
@@ -155,4 +164,137 @@ test('splitTextIntoChunks splits long multilingual text cleanly at sentence and 
     assert.ok(chunk.length <= 80);
   }
   assert.equal(chunks.join(' '), longText);
+});
+
+test('detects missing reminder fields and merges voice clarifications across EN, HI, and Hinglish', () => {
+  const initial = parseVoiceCommand('Remind me to take medicine', 'en', FIXED_NOW);
+  assert.equal(initial.intent, 'create_reminder');
+  assert.equal(initial.title, 'Take medicine');
+  assert.equal(initial.needsClarification, true);
+  assert.deepEqual(initial.missingFields, ['date', 'time']);
+
+  const step1 = parseReminderClarification('Tomorrow', initial, 'en', FIXED_NOW);
+  assert.equal(step1.title, 'Take medicine');
+  assert.equal(step1.date, '2026-11-29');
+  assert.deepEqual(step1.missingFields, ['time']);
+  assert.equal(step1.needsClarification, true);
+
+  const step2 = parseReminderClarification('8 PM', step1, 'en', FIXED_NOW);
+  assert.equal(step2.title, 'Take medicine');
+  assert.equal(step2.date, '2026-11-29');
+  assert.equal(step2.time, '20:00');
+  assert.deepEqual(step2.missingFields, []);
+  assert.equal(step2.needsClarification, false);
+
+  // Uses periodHint ("shaam") when clarifying with bare hour
+  const eveningInit = parseVoiceCommand('Shaam ko dawai lene ka reminder lagao', 'hinglish', FIXED_NOW);
+  assert.equal(eveningInit.periodHint, 'evening');
+  assert.equal(eveningInit.needsClarification, true);
+  const eveningMerged = parseReminderClarification('Kal 8', eveningInit, 'hinglish', FIXED_NOW);
+  assert.equal(eveningMerged.date, '2026-11-29');
+  assert.equal(eveningMerged.time, '20:00');
+  assert.equal(eveningMerged.needsClarification, false);
+
+  // Missing title clarified in Hindi
+  const noTitle = parseVoiceCommand('कल सुबह 7 बजे याद दिलाना', 'hi', FIXED_NOW);
+  assert.deepEqual(noTitle.missingFields, ['title']);
+  const withTitle = parseReminderClarification('दवाई लेना', noTitle, 'hi', FIXED_NOW);
+  assert.equal(withTitle.title, 'दवाई लेना');
+  assert.equal(withTitle.date, '2026-11-29');
+  assert.equal(withTitle.time, '07:00');
+  assert.equal(withTitle.needsClarification, false);
+});
+
+test('rejects invalid times, invalid dates, past datetimes, and duplicate reminders', () => {
+  const invalidTimeCmd = parseVoiceCommand('Remind me to walk at 15 pm today', 'en', FIXED_NOW);
+  assert.equal(invalidTimeCmd.invalidTime, true);
+  assert.equal(invalidTimeCmd.needsClarification, true);
+
+  const invalidDateCmd = parseVoiceCommand('Remind me to walk on 2026-02-30 at 8 PM', 'en', FIXED_NOW);
+  assert.equal(invalidDateCmd.invalidDate, true);
+  assert.equal(invalidDateCmd.needsClarification, true);
+
+  assert.equal(isPastDateTime('2026-11-28', '09:00', FIXED_NOW), true);
+  assert.equal(isPastDateTime('2026-11-28', '10:30', FIXED_NOW), false);
+  assert.equal(isPastDateTime('2026-11-27', '22:00', FIXED_NOW), true);
+
+  const existing = [
+    { id: 'rem_1', title: 'Take Medicine', date: '2026-11-28', time: '20:00', completed: false }
+  ];
+
+  assert.equal(
+    validateReminderInput({ title: '   ', date: '2026-11-28', time: '20:00' }, { now: FIXED_NOW }).errorCode,
+    'missing_title'
+  );
+  assert.equal(
+    validateReminderInput({ title: 'Walk', date: '2026-02-30', time: '20:00' }, { now: FIXED_NOW }).errorCode,
+    'invalid_date'
+  );
+  assert.equal(
+    validateReminderInput({ title: 'Walk', date: '2026-11-28', time: '25:00' }, { now: FIXED_NOW }).errorCode,
+    'invalid_time'
+  );
+  assert.equal(
+    validateReminderInput({ title: 'Walk', date: '2026-11-28', time: '09:00' }, { now: FIXED_NOW }).errorCode,
+    'past_datetime'
+  );
+  assert.equal(
+    isDuplicateReminder(existing, { title: '  take   medicine ', date: '2026-11-28', time: '20:00' }),
+    true
+  );
+  assert.equal(
+    validateReminderInput(
+      { title: 'take medicine', date: '2026-11-28', time: '20:00' },
+      { existingReminders: existing, now: FIXED_NOW }
+    ).errorCode,
+    'duplicate'
+  );
+  // Editing the same reminder ID does not trigger duplicate
+  assert.equal(
+    validateReminderInput(
+      { title: 'Take Medicine', date: '2026-11-28', time: '20:00' },
+      { existingReminders: existing, ignoreId: 'rem_1', now: FIXED_NOW }
+    ).valid,
+    true
+  );
+});
+
+test('computes reminder statuses and finds due un-notified alerts without duplicates', () => {
+  const upcoming = { id: 'r1', title: 'Walk', date: '2026-11-28', time: '20:00', completed: false, notifiedAt: null };
+  const overdue = { id: 'r2', title: 'Medicine', date: '2026-11-28', time: '09:00', completed: false, notifiedAt: null };
+  const completed = { id: 'r3', title: 'Call', date: '2026-11-28', time: '08:00', completed: true, notifiedAt: null };
+  const alreadyNotified = { id: 'r4', title: 'Water', date: '2026-11-28', time: '10:00', completed: false, notifiedAt: '2026-11-28T04:30:00.000Z' };
+
+  assert.equal(getReminderStatus(upcoming, FIXED_NOW), 'upcoming');
+  assert.equal(getReminderStatus(overdue, FIXED_NOW), 'overdue');
+  assert.equal(getReminderStatus(completed, FIXED_NOW), 'completed');
+
+  const due = findDueReminders([upcoming, overdue, completed, alreadyNotified], FIXED_NOW);
+  assert.deepEqual(due.map((r) => r.id), ['r2']);
+});
+
+test('renders reminder review screen and validation messages across all 3 languages', () => {
+  const noop = () => {};
+  for (const lang of ['en', 'hi', 'hinglish']) {
+    const html = renderReminderReviewScreen({
+      lang,
+      draft: { title: 'Take Medicine', date: '2026-11-28', time: '20:00' },
+      isEditing: false,
+      isSaved: false,
+      validationError: '',
+      onBack: noop,
+      onConfirmSave: noop,
+      onToggleEdit: noop,
+      onSaveEdit: noop,
+      onListen: noop,
+      onCancel: noop,
+      onViewReminders: noop,
+      onBackHome: noop
+    }).html;
+    assert.ok(html.includes('yes-save-reminder-btn'));
+    assert.ok(html.includes('edit-reminder-draft-btn'));
+    assert.ok(html.includes('cancel-reminder-draft-btn'));
+    assert.ok(getReminderValidationMessage(lang, 'past_datetime').length > 0);
+    assert.ok(getReminderValidationMessage(lang, 'duplicate').length > 0);
+  }
 });

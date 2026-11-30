@@ -454,6 +454,12 @@
   border: 1px solid var(--success-border);
 }
 
+.status-badge.overdue {
+  background-color: var(--error-bg);
+  color: var(--error);
+  border: 1px solid var(--error-border);
+}
+
 .notice-box {
   display: flex;
   align-items: flex-start;
