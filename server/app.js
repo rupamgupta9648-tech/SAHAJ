@@ -155,7 +155,6 @@ export function createApp({
   app.use('/api/messages', createMessagingRouter({
     service: messagingService,
     provider: messagingProvider,
-    aiProvider: provider,
     assistant: messagingAssistant,
     sendRateLimitMax: messageSendRateLimitMax,
     globalSendRateLimitMax: messageGlobalRateLimitMax,

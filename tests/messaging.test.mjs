@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import twilio from 'twilio';
 import { createApp } from '../server/app.js';
 import {
@@ -12,6 +15,7 @@ import {
   validateOutboundMessage
 } from '../server/messagingService.mjs';
 import { createTwilioMessagingProvider } from '../server/twilioMessagingProvider.mjs';
+import { createMessagingAssistant } from '../server/messagingAssistant.mjs';
 import { getMessageStatus, sendMessage } from '../js/messagingClient.js';
 import { renderMessageReviewScreen } from '../js/screens/messageReview.js';
 
@@ -88,6 +92,22 @@ function sendPayload(overrides = {}) {
     message: 'I will be home soon.',
     ...overrides
   };
+}
+
+function postInboundForTest(baseUrl, body, sid) {
+  return fetch(`${baseUrl}/api/messages/webhooks/twilio/incoming`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-Twilio-Signature': 'valid-signature'
+    },
+    body: new URLSearchParams({
+      From: ALLOWED_NUMBER,
+      To: '+14155550000',
+      Body: body,
+      MessageSid: `SM${String(sid).padStart(32, '0')}`
+    })
+  });
 }
 
 test('validates outbound message fields and international phone numbers', () => {
@@ -196,6 +216,61 @@ test('outbound delivery requires both an allowlisted recipient and recorded opt-
   });
   assert.equal(consented.ok, true);
   assert.equal(provider.sent.length, 1);
+});
+
+test('STOP persists sender opt-out and blocks future outbound delivery', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sahaj-optout-'));
+  const optOutFile = path.join(directory, 'opt-outs.json');
+  try {
+    const messagingProvider = createFakeProvider();
+    let aiCalls = 0;
+    const service = createMessagingService({
+      provider: messagingProvider,
+      allowedRecipients: `${ALLOWED_NUMBER},${SECOND_NUMBER}`,
+      consentedRecipients: `${ALLOWED_NUMBER},${SECOND_NUMBER}`,
+      optOutFile
+    });
+    const app = makeApp({
+      messagingProvider,
+      messagingService: service,
+      aiProvider: createAIProvider(async () => {
+        aiCalls += 1;
+        return aiIntent('unknown');
+      })
+    });
+    await withServer(app, async (baseUrl) => {
+      const unsubscribe = await postInboundForTest(baseUrl, 'STOP', 7);
+      assert.match(await unsubscribe.text(), /You are unsubscribed/);
+      assert.equal(service.isRecipientOptedOut(ALLOWED_NUMBER), true);
+      assert.equal(statSync(optOutFile).mode & 0o777, 0o600);
+
+      const ignored = await postInboundForTest(baseUrl, 'Remind me to call Rahul tomorrow at 5 PM', 8);
+      assert.equal(await ignored.text(), '<?xml version="1.0" encoding="UTF-8"?><Response/>');
+      const start = await postInboundForTest(baseUrl, 'START', 9);
+      assert.equal(await start.text(), '<?xml version="1.0" encoding="UTF-8"?><Response/>');
+      assert.equal(service.isRecipientOptedOut(SECOND_NUMBER), false);
+      assert.equal(aiCalls, 0);
+    });
+
+    const restoredService = createMessagingService({
+      provider: messagingProvider,
+      allowedRecipients: ALLOWED_NUMBER,
+      consentedRecipients: ALLOWED_NUMBER,
+      optOutFile
+    });
+    assert.equal(restoredService.isRecipientOptedOut(ALLOWED_NUMBER), true);
+    const send = await restoredService.send({
+      ...sendPayload(),
+      idempotencyKey: randomUUID()
+    });
+    assert.deepEqual(send, {
+      ok: false,
+      statusCode: 403,
+      error: 'recipient_opted_out'
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('provider rate limits can be safely retried with the same idempotency key', async () => {
@@ -410,7 +485,7 @@ test('Twilio status webhooks require a valid signature and update only normalize
   });
 });
 
-test('inbound webhook uses AI classification but does not execute LocalStorage reminder actions', async () => {
+test('inbound webhook uses the conversational pipeline and scopes reminder queries to messaging data', async () => {
   let classified;
   let classifyCount = 0;
   const aiProvider = createAIProvider(async (input) => {
@@ -440,15 +515,295 @@ test('inbound webhook uses AI classification but does not execute LocalStorage r
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /text\/xml/);
     const xml = await response.text();
-    assert.match(xml, /no change was made/);
+    assert.match(xml, /Device reminders are not available in this chat/);
     assert.equal(classified.text, fields.Body);
-    assert.deepEqual(classified.context, {});
+    assert.deepEqual(classified.context, {
+      hasLastReminder: false,
+      lastOperation: null,
+      hasReminderDraft: false
+    });
     assert.equal(classifyCount, 1);
 
     const duplicate = await request();
     assert.equal(duplicate.status, 200);
     assert.equal(await duplicate.text(), '<?xml version="1.0" encoding="UTF-8"?><Response/>');
     assert.equal(classifyCount, 1);
+  });
+
+  function aiIntent(intent, fields = {}) {
+    return {
+      intent,
+      action: intent,
+      taskDescription: '',
+      title: '',
+      date: null,
+      time: null,
+      reminderId: null,
+      confidence: 0.99,
+      missingInformation: [],
+      recipient: '',
+      message: '',
+      text: '',
+      targetLang: null,
+      reply: '',
+      ...fields
+    };
+  }
+
+  async function postInbound(baseUrl, body, sid) {
+    return fetch(`${baseUrl}/api/messages/webhooks/twilio/incoming`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Twilio-Signature': 'valid-signature'
+      },
+      body: new URLSearchParams({
+        From: ALLOWED_NUMBER,
+        To: '+14155550000',
+        Body: body,
+        MessageSid: `SM${String(sid).padStart(32, '0')}`
+      })
+    });
+  }
+
+  test('incoming messages create, edit, list, and confirmed-delete only the sender messaging reminders', async () => {
+    const classified = [];
+    const aiProvider = createAIProvider(async ({ text, ...context }) => {
+      classified.push({ text, ...context });
+      if (text.startsWith('Remind me')) {
+        return aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul',
+          date: '2099-01-01',
+          time: '17:00'
+        });
+      }
+      if (text.startsWith('Change it')) {
+        return aiIntent('edit_reminder', { action: 'edit', time: '18:00' });
+      }
+      if (text.startsWith('What reminders')) {
+        return aiIntent('list_reminders', { action: 'list', date: '2099-01-01' });
+      }
+      if (text.startsWith('Delete')) {
+        return aiIntent('delete_reminder', {
+          action: 'delete',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul'
+        });
+      }
+      return aiIntent('unknown');
+    });
+    const app = makeApp({ aiProvider });
+    await withServer(app, async (baseUrl) => {
+      const created = await postInbound(baseUrl, 'Remind me to call Rahul on January 1, 2099 at 5 PM', 11);
+      assert.match(await created.text(), /Reminder set: message reminder for Call Rahul/);
+
+      const updated = await postInbound(baseUrl, 'Change it to 6 PM', 12);
+      assert.match(await updated.text(), /Updated message reminder for Call Rahul: 6:00 PM/);
+
+      const listed = await postInbound(baseUrl, 'What reminders do I have on January 1, 2099?', 13);
+      assert.match(await listed.text(), /Call Rahul, 1 Jan 2099, 6:00 PM/);
+
+      const deletePrompt = await postInbound(baseUrl, 'Delete the Call Rahul reminder', 14);
+      assert.match(await deletePrompt.text(), /delete the message reminder for Call Rahul/);
+      const deleted = await postInbound(baseUrl, 'yes', 15);
+      assert.match(await deleted.text(), /Deleted the message reminder for Call Rahul reminder/);
+
+      const empty = await postInbound(baseUrl, 'What reminders do I have on January 1, 2099?', 16);
+      assert.match(await empty.text(), /Device reminders are not available in this chat/);
+      assert.equal(classified.length, 6);
+      assert.equal(classified[1].context.hasLastReminder, true);
+      assert.equal(classified[1].context.lastOperation, 'create');
+      assert.equal(JSON.stringify(classified).includes(ALLOWED_NUMBER), false);
+    });
+  });
+
+  test('messaging asks for missing create details and accepts date/time as a follow-up', async () => {
+    const aiProvider = createAIProvider(async ({ text }) => {
+      if (text === 'Remind me to call Rahul') {
+        return aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul',
+          missingInformation: ['date', 'time']
+        });
+      }
+      throw new Error('Pending draft should consume the next turn without another AI request.');
+    });
+    const app = makeApp({ aiProvider });
+    await withServer(app, async (baseUrl) => {
+      const prompt = await postInbound(baseUrl, 'Remind me to call Rahul', 21);
+      assert.match(await prompt.text(), /What date and time should I use/);
+      const confirmed = await postInbound(baseUrl, 'January 1, 2099 at 5 PM', 22);
+      assert.match(await confirmed.text(), /Reminder set: message reminder for Call Rahul/);
+    });
+  });
+
+  test('ambiguous messaging reminder targets are clarified, selected, and confirmed before deletion', async () => {
+    const aiProvider = createAIProvider(async ({ text }) => {
+      if (text.startsWith('Create first')) {
+        return aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul',
+          date: '2099-01-01',
+          time: '17:00'
+        });
+      }
+      if (text.startsWith('Create second')) {
+        return aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul',
+          date: '2099-01-02',
+          time: '17:00'
+        });
+      }
+      if (text.startsWith('Delete')) {
+        return aiIntent('delete_reminder', {
+          action: 'delete',
+          taskDescription: 'Call Rahul',
+          title: 'Call Rahul'
+        });
+      }
+      const date = text.includes('January 1') ? '2099-01-01' :
+        text.includes('January 2') ? '2099-01-02' : null;
+      return aiIntent('list_reminders', { action: 'list', date });
+    });
+    const app = makeApp({ aiProvider });
+    await withServer(app, async (baseUrl) => {
+      assert.match(await (await postInbound(baseUrl, 'Create first reminder', 31)).text(), /Reminder set/);
+      assert.match(await (await postInbound(baseUrl, 'Create second reminder', 32)).text(), /Reminder set/);
+      const ambiguous = await postInbound(baseUrl, 'Delete Call Rahul', 33);
+      assert.match(await ambiguous.text(), /Reply with the number you mean/);
+      const confirm = await postInbound(baseUrl, '2', 34);
+      assert.match(await confirm.text(), /Do you want me to delete/);
+      assert.match(await (await postInbound(baseUrl, 'yes', 35)).text(), /Deleted the/);
+      const firstDate = await postInbound(baseUrl, 'Show reminders on January 1, 2099', 36);
+      assert.match(await firstDate.text(), /could not find any matching message reminders/);
+      const secondDate = await postInbound(baseUrl, 'Show reminders on January 2, 2099', 37);
+      assert.match(await secondDate.text(), /Call Rahul/);
+    });
+  });
+
+  test('AI unavailability falls back to the existing English reminder parser', async () => {
+    const app = makeApp({
+      aiProvider: {
+        isConfigured: () => false,
+        classifyIntent: async () => {
+          throw new Error('AI should not be called when unconfigured');
+        }
+      }
+    });
+    await withServer(app, async (baseUrl) => {
+      const response = await postInbound(
+        baseUrl,
+        'Remind me to call Rahul tomorrow at 5 PM',
+        41
+      );
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /Reminder set: message reminder for Call Rahul/);
+    });
+  });
+
+  test('messaging supports Hinglish, general conversation, and duplicate-create protection', async () => {
+    const receivedLanguages = [];
+    const aiProvider = createAIProvider(async ({ text, language }) => {
+      receivedLanguages.push(language);
+      if (text.startsWith('Mujhe')) {
+        return aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Dadi',
+          taskDescription: 'Call Dadi',
+          date: '2099-01-03',
+          time: '09:00'
+        });
+      }
+      if (text === 'Hello SAHAJ') {
+        return aiIntent('general_conversation', {
+          action: 'conversation',
+          reply: 'Hello! How can I help you today?'
+        });
+      }
+      return aiIntent('list_reminders', { action: 'list' });
+    });
+    const app = makeApp({ aiProvider });
+    await withServer(app, async (baseUrl) => {
+      const first = await postInbound(
+        baseUrl,
+        'Mujhe kal subah 9 baje Dadi ko call karne yaad dilana',
+        51
+      );
+      assert.match(await first.text(), /Reminder set ho gaya: chat ka Call Dadi/);
+
+      const duplicate = await postInbound(
+        baseUrl,
+        'Mujhe kal subah 9 baje Dadi ko call karne yaad dilana',
+        52
+      );
+      assert.match(await duplicate.text(), /pehle se maujood hai/);
+
+      const general = await postInbound(baseUrl, 'Hello SAHAJ', 53);
+      assert.match(await general.text(), /Hello! How can I help you today/);
+      assert.equal(receivedLanguages[0], 'hinglish');
+    });
+  });
+
+  test('messaging context and sender-owned reminders expire with the messaging session', async () => {
+    let timestamp = new Date('2026-01-01T10:00:00Z');
+    const assistant = createMessagingAssistant({
+      now: () => new Date(timestamp),
+      sessionTtlMs: 1000,
+      aiProvider: createAIProvider(async ({ text }) => {
+        if (text === 'create') {
+          return aiIntent('create_reminder', {
+            action: 'create',
+            title: 'Call Rahul',
+            taskDescription: 'Call Rahul',
+            date: '2099-01-01',
+            time: '17:00'
+          });
+        }
+        return aiIntent('edit_reminder', { action: 'edit', time: '18:00' });
+      })
+    });
+    await assistant.handleMessage({ sender: ALLOWED_NUMBER, text: 'create', language: 'en' });
+    timestamp = new Date(timestamp.getTime() + 1001);
+    const result = await assistant.handleMessage({
+      sender: ALLOWED_NUMBER,
+      text: 'Change it to 6 PM',
+      language: 'en'
+    });
+    assert.match(result.reply, /Which reminder do you mean/);
+  });
+
+  test('pending create clarifications expire after the short-term context window', async () => {
+    let timestamp = new Date('2026-01-01T10:00:00Z');
+    const assistant = createMessagingAssistant({
+      now: () => new Date(timestamp),
+      aiProvider: createAIProvider(async ({ text }) => text === 'Remind me to call Rahul'
+        ? aiIntent('create_reminder', {
+          action: 'create',
+          title: 'Call Rahul',
+          taskDescription: 'Call Rahul',
+          missingInformation: ['date', 'time']
+        })
+        : aiIntent('unknown'))
+    });
+    const prompt = await assistant.handleMessage({
+      sender: ALLOWED_NUMBER,
+      text: 'Remind me to call Rahul',
+      language: 'en'
+    });
+    assert.match(prompt.reply, /What date and time should I use/);
+    timestamp = new Date(timestamp.getTime() + 10 * 60 * 1000 + 1);
+    const expired = await assistant.handleMessage({
+      sender: ALLOWED_NUMBER,
+      text: 'January 1, 2099 at 5 PM',
+      language: 'en'
+    });
+    assert.match(expired.reply, /did not understand|remind you about/i);
   });
 });
 
@@ -489,6 +844,34 @@ test('inbound webhook rejects malformed payloads and ignores non-allowlisted sen
     });
     assert.equal(blocked.status, 200);
     assert.equal(await blocked.text(), '<?xml version="1.0" encoding="UTF-8"?><Response/>');
+    assert.equal(classified, 0);
+  });
+});
+
+test('inbound webhook does not send oversized message text to the AI provider', async () => {
+  let classified = 0;
+  const app = makeApp({
+    aiProvider: createAIProvider(async () => {
+      classified += 1;
+      return aiIntent('general_conversation');
+    })
+  });
+  await withServer(app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/messages/webhooks/twilio/incoming`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Twilio-Signature': 'valid-signature'
+      },
+      body: new URLSearchParams({
+        From: ALLOWED_NUMBER,
+        To: '+14155550000',
+        Body: 'x'.repeat(1001),
+        MessageSid: `SM${String(81).padStart(32, '0')}`
+      })
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /did not understand/);
     assert.equal(classified, 0);
   });
 });
@@ -610,6 +993,16 @@ test('frontend messaging client rejects malformed provider responses as uncertai
       fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 202 })
     }),
     (error) => error.message === 'messaging_provider_invalid_response' && error.outcomeUnknown === true
+  );
+  await assert.rejects(
+    getMessageStatus('SM123', {
+      fetchImpl: async () => new Response(JSON.stringify({
+        messageId: 'SM123',
+        channel: 'sms',
+        status: 'mystery'
+      }), { status: 200 })
+    }),
+    (error) => error.message === 'messaging_provider_invalid_response'
   );
 });
 

@@ -59,5 +59,13 @@ export async function getMessageStatus(messageId, { fetchImpl = globalThis.fetch
   const response = await fetchImpl(`${MESSAGE_ENDPOINT}/${encodeURIComponent(messageId)}`, {
     headers: { Accept: 'application/json' }
   });
-  return readResponse(response);
+  const payload = await readResponse(response);
+  if (
+    payload.messageId !== messageId ||
+    !['sms', 'whatsapp'].includes(payload.channel) ||
+    !['pending', 'sent', 'delivered', 'failed'].includes(payload.status)
+  ) {
+    throw new Error('messaging_provider_invalid_response');
+  }
+  return payload;
 }

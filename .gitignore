@@ -4,3 +4,5 @@
 node_modules/
 npm-debug.log*
 coverage/
+.data/message-opt-outs.json
+.data/message-opt-outs.json.*.tmp

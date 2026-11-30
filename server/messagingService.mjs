@@ -1,8 +1,41 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync
+} from 'node:fs';
+import path from 'node:path';
 
 const VALID_CHANNELS = new Set(['sms', 'whatsapp']);
 const TERMINAL_STATUSES = new Set(['delivered', 'failed']);
 const OUTBOUND_FIELDS = new Set(['recipient', 'channel', 'message', 'idempotencyKey']);
+const DEFAULT_OPTOUT_FILE = '.data/message-opt-outs.json';
+
+function readOptOuts(filePath) {
+  try {
+    const stored = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!Array.isArray(stored) || stored.some((recipient) => !isE164(recipient))) {
+      throw new Error('Invalid messaging opt-out store format.');
+    }
+    return new Set(stored);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return new Set();
+    throw error;
+  }
+}
+
+function persistOptOuts(filePath, recipients) {
+  mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporaryPath, `${JSON.stringify([...recipients].sort(), null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600
+  });
+  chmodSync(temporaryPath, 0o600);
+  renameSync(temporaryPath, filePath);
+}
 
 export function isE164(value) {
   return typeof value === 'string' && /^\+[1-9]\d{7,14}$/.test(value);
@@ -59,6 +92,7 @@ export function createMessagingService({
   provider,
   allowedRecipients = process.env.TWILIO_ALLOWED_RECIPIENTS || '',
   consentedRecipients = process.env.TWILIO_CONSENTED_RECIPIENTS || '',
+  optOutFile = process.env.MESSAGE_OPTOUT_FILE || DEFAULT_OPTOUT_FILE,
   maxRecords = 1000,
   now = () => new Date().toISOString()
 } = {}) {
@@ -68,6 +102,8 @@ export function createMessagingService({
   const consented = new Set(
     consentedRecipients.split(',').map((recipient) => recipient.trim()).filter(isE164)
   );
+  const resolvedOptOutFile = path.resolve(optOutFile);
+  const optedOut = readOptOuts(resolvedOptOutFile);
   const records = new Map();
   const earlyStatuses = new Map();
   const idempotency = new Map();
@@ -88,6 +124,16 @@ export function createMessagingService({
     isConfigured,
     isRecipientAllowed: (recipient) => allowed.has(recipient),
     isRecipientConsented: (recipient) => consented.has(recipient),
+    isRecipientOptedOut: (recipient) => optedOut.has(recipient),
+    optOutRecipient(recipient) {
+      if (!isE164(recipient)) return false;
+      if (optedOut.has(recipient)) return true;
+      const next = new Set(optedOut);
+      next.add(recipient);
+      persistOptOuts(resolvedOptOutFile, next);
+      optedOut.add(recipient);
+      return true;
+    },
     getStatus(id) {
       const record = records.get(id);
       return record ? { ...record } : null;
@@ -103,6 +149,9 @@ export function createMessagingService({
       }
       if (!consented.has(value.recipient)) {
         return { ok: false, statusCode: 403, error: 'recipient_consent_required' };
+      }
+      if (optedOut.has(value.recipient)) {
+        return { ok: false, statusCode: 403, error: 'recipient_opted_out' };
       }
       if (!isConfigured(value.channel)) {
         return { ok: false, statusCode: 503, error: 'messaging_not_configured' };

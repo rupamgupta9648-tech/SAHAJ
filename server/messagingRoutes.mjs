@@ -26,6 +26,26 @@ function fallbackReply(language) {
   return 'Your message was received. Please open the SAHAJ app for reminders.';
 }
 
+function getOptOutReply(language) {
+  if (language === 'hi') return 'आपने संदेश बंद कर दिए हैं। अब आपको SAHAJ से आगे संदेश नहीं भेजे जाएंगे।';
+  if (language === 'hinglish') return 'Aapko message bhejna band kar diya hai. SAHAJ se ab aur messages nahi aayenge.';
+  return 'You are unsubscribed. SAHAJ will not send you further messages.';
+}
+
+function getHelpReply(language) {
+  if (language === 'hi') return 'रिमाइंडर बनाने या देखने के लिए अपना संदेश लिखें। संदेश बंद करने के लिए STOP भेजें।';
+  if (language === 'hinglish') return 'Reminder banane ya dekhne ke liye message likhein. Messages band karne ke liye STOP bhejein.';
+  return 'Text me to create or check a message reminder. Reply STOP to opt out.';
+}
+
+function isOptOutCommand(text) {
+  return /^(?:STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/i.test(text.trim());
+}
+
+function isHelpCommand(text) {
+  return /^(?:HELP|INFO)$/i.test(text.trim());
+}
+
 function twimlResponse(reply) {
   const xml = new twilio.twiml.MessagingResponse();
   if (reply) xml.message(reply);
@@ -35,7 +55,6 @@ function twimlResponse(reply) {
 export function createMessagingRouter({
   service,
   provider,
-  aiProvider,
   assistant,
   sendRateLimitMax = Number(process.env.MESSAGE_SEND_RATE_LIMIT_MAX || 5),
   globalSendRateLimitMax = Number(process.env.MESSAGE_SEND_GLOBAL_RATE_LIMIT_MAX || 20),
@@ -134,6 +153,7 @@ export function createMessagingRouter({
       response.type('text/xml').send(twimlResponse(''));
       return;
     }
+    const body = Body.trim();
     if (!service.claimInbound(MessageSid)) {
       response.type('text/xml').send(twimlResponse(''));
       return;
@@ -141,8 +161,24 @@ export function createMessagingRouter({
 
     const language = guessLanguage(Body);
     try {
+      if (isOptOutCommand(body)) {
+        service.optOutRecipient(sender);
+        service.completeInbound(MessageSid);
+        response.type('text/xml').send(twimlResponse(getOptOutReply(language)));
+        return;
+      }
+      if (service.isRecipientOptedOut(sender)) {
+        service.completeInbound(MessageSid);
+        response.type('text/xml').send(twimlResponse(''));
+        return;
+      }
+      if (isHelpCommand(body)) {
+        service.completeInbound(MessageSid);
+        response.type('text/xml').send(twimlResponse(getHelpReply(language)));
+        return;
+      }
       const result = assistant
-        ? await assistant.handleMessage({ sender, text: Body.trim(), language })
+        ? await assistant.handleMessage({ sender, text: body, language })
         : { reply: fallbackReply(language) };
       service.completeInbound(MessageSid);
       response.type('text/xml').send(twimlResponse(result.reply));

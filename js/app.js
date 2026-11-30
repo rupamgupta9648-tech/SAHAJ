@@ -98,6 +98,7 @@ function localizedMessageError(lang, error) {
     messaging_not_configured: 'messageErrorNotConfigured',
     recipient_not_allowed: 'messageErrorRecipientNotAllowed',
     recipient_consent_required: 'messageErrorConsentRequired',
+    recipient_opted_out: 'messageErrorOptedOut',
     invalid_recipient: 'messageErrorInvalidRecipient',
     invalid_message: 'messageErrorInvalidMessage',
     invalid_channel: 'messageErrorInvalidChannel',

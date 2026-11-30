@@ -13,6 +13,7 @@ SAHAJ is a calm, voice-first accessibility web application designed for elderly 
 - **Short-term Conversation Context:** Keeps a small in-memory, expiring history of reminder IDs and list results to resolve follow-ups such as “change it to 6”, “same time”, and “what else tomorrow”. It resolves references against current LocalStorage reminders, asks when multiple targets match, and does not persist the conversation history or send reminder records to the AI provider.
 - **Contextual Responses:** Uses short, localized English, Hinglish, and Hindi replies for confirmations, clarifications, reminder lists, and errors. The same response text is displayed and spoken. Reminder success is announced only after the app verifies the stored change; AI-generated replies are limited to general conversation and filtered for unverified success claims.
 - **Message Review & Confirmation:** Prepares spoken messages for explicit review and sends only after confirmation. The Node backend supports Twilio SMS and WhatsApp, approved recipient numbers, and provider delivery-status callbacks. Without provider setup, it reports that sending is unavailable rather than simulating delivery.
+- **AI Messaging Assistant:** Routes signed, allowlisted inbound SMS and WhatsApp messages through the existing intent parser, conversation manager, reminder-operation validators, and response composer. It supports reminder creation, edits, queries, confirmations, and English/Hinglish follow-ups without giving the model access to reminder records.
 - **Reminders Management:** Create reminders by voice or accessible form, edit, mark complete/upcoming, and delete with undo. Starts empty with no fake pre-populated data.
 - **Read Text Aloud (TTS):** Uses browser `speechSynthesis` with Play, Pause, Resume, Stop, speaking indicator, device voice selection, and slow/normal reading speed.
 - **Accessible Help & Guidance:** Five step-by-step guides with spoken playback (*Hear Instructions Aloud*).
@@ -83,6 +84,13 @@ To enable outbound delivery, set the relevant values in the server-side `.env`:
   current recipient opt-in. A number must appear in both this list and the
   allowlist before SAHAJ can send to it. Keep this list updated when consent is
   withdrawn; the review UI also requires the sender to confirm consent.
+- `MESSAGE_OPTOUT_FILE`: private local JSON file recording inbound STOP and
+  unsubscribe requests (default `.data/message-opt-outs.json`). Opt-outs take
+  precedence over the consent allowlist and outbound requests are rejected.
+  Keep this file private and backed up; use durable shared storage for
+  multi-instance deployments. A user is not re-subscribed by sending START:
+  re-subscription requires recording fresh consent, updating the consent list,
+  and having an administrator remove the number from this suppression file.
 - `TWILIO_PUBLIC_BASE_URL`: the public HTTPS origin of the server, without a
   path (for example `https://sahaj.example.com`). Required to enable sending,
   signed webhooks, and delivery status callbacks.
@@ -97,24 +105,61 @@ deployment or shared rate-limit storage when scaling horizontally.
 In Twilio, configure the inbound message webhook as
 `https://<your-host>/api/messages/webhooks/twilio/incoming`. The server verifies
 Twilio's `X-Twilio-Signature` against the configured canonical public URL.
+Set the webhook method to `POST` and the content type to
+`application/x-www-form-urlencoded`. Configure the status callback URL as
+`https://<your-host>/api/messages/webhooks/twilio/status` if setting it
+manually; the backend also attaches this callback to outbound messages.
 Outbound status callbacks are set automatically when `TWILIO_PUBLIC_BASE_URL`
 is configured. Webhooks require public HTTPS; local HTTP development cannot
 verify production Twilio callbacks. See [Twilio webhook security](https://www.twilio.com/docs/usage/webhooks/webhooks-security)
 and [outbound status callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 
-Delivery status is kept in bounded in-memory server storage and is therefore
-lost on server restart. Inbound messages are classified through the existing
-AI provider when configured; reminder records remain local to the browser, so
-an inbound text cannot view or change a reminder. Without AI configuration,
-the webhook returns a short localized fallback. The inbound webhook responds
-to the allowed sender using Twilio's incoming-message response.
+Delivery status, inbound idempotency, and messaging reminder data are kept in
+bounded in-memory server storage and are therefore lost on server restart.
+Opt-out state is persisted separately in `MESSAGE_OPTOUT_FILE`.
+Inbound messages use the existing AI intent provider when configured, with the
+existing rule parser as a fallback. Reminder actions from SMS/WhatsApp operate
+only on message-channel reminders associated with that allowlisted sender;
+they never access or modify reminders in the browser's LocalStorage. The
+message-channel reminder records expire after 30 days of inactivity, while
+short-term follow-up and create-clarification context expires after 10 minutes.
+The AI receives the current message and minimal context flags, never reminder
+records or phone numbers. Ambiguous targets are clarified, deletions require a
+separate yes/no confirmation, and successful replies are sent only after the
+existing store helper verifies the operation. Without AI configuration, the
+rule-based parser continues to handle supported commands; unsupported text
+receives a localized fallback. Keep the approved inbound sender allowlist
+limited to users who have consented to messaging.
 
 The current app has no user authentication system. Recipient allowlisting,
 explicit UI confirmation, server-side opt-in allowlisting, strict rate limits,
-and Twilio signature verification reduce exposure, but they are not a
-substitute for user authentication. Do not expose this deployment to untrusted
-users or the public internet until an application authentication/authorization
-layer is added. Never put Twilio credentials in frontend code or expose `.env`.
+and Twilio signature verification protect provider webhooks and constrain
+delivery, but the browser's outbound send and status endpoints do not
+authenticate an application user. CORS is not authentication. Do not expose
+this deployment or its outbound API to untrusted users or the public internet
+until an application authentication/authorization layer is added, preferably
+at the application or trusted reverse-proxy layer. Never put Twilio credentials
+or an API-wide secret in frontend code or expose `.env`.
+
+### Messaging verification
+
+Run the automated suite, which uses mocked provider clients and signed test
+webhooks; it does not send real SMS/WhatsApp messages:
+
+```bash
+npm test
+```
+
+For a real account smoke test, configure the Twilio credentials, sender,
+consented/allowlisted test destination, public HTTPS URL, and both Twilio
+webhooks above. Start with `npm start`, verify `GET /api/health`, then send a
+message from a consenting allowlisted number. Test a reviewed outbound send,
+reply with `STOP`, confirm further outbound sends are refused, send a supported
+reminder command, verify status callbacks in the UI/server, and test that a
+duplicate webhook does not repeat the operation. Check the Twilio console for
+provider delivery status. Real testing is blocked until valid account
+credentials, an approved sender/destination, and a public HTTPS callback URL
+are available.
 
 The browser sends an idempotency key and the backend suppresses duplicate sends
 for repeated requests while the process is running. Provider HTTP 429 responses
