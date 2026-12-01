@@ -15,7 +15,13 @@ import { createTwilioMessagingProvider } from './twilioMessagingProvider.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LANGUAGES = new Set(['en', 'hi', 'hinglish']);
-const CONTEXT_FIELDS = new Set(['hasLastReminder', 'lastOperation', 'hasReminderDraft']);
+const CONTEXT_FIELDS = new Set([
+  'hasLastReminder',
+  'lastOperation',
+  'hasReminderDraft',
+  'hasPendingClarification'
+]);
+const PREFERENCE_FIELDS = new Set(['responseStyle', 'timeFormat', 'dateFormat']);
 
 export function validateChatRequest(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -34,10 +40,30 @@ export function validateChatRequest(body) {
     if (!body.context || typeof body.context !== 'object' || Array.isArray(body.context)) {
       return { valid: false, error: 'invalid_context' };
     }
+    if (body.preferences !== undefined) {
+      if (!body.preferences || typeof body.preferences !== 'object' || Array.isArray(body.preferences)) {
+        return { valid: false, error: 'invalid_preferences' };
+      }
+      if (Object.keys(body.preferences).some((key) => !PREFERENCE_FIELDS.has(key))) {
+        return { valid: false, error: 'invalid_preferences' };
+      }
+      if (body.preferences.responseStyle !== undefined &&
+          !['concise', 'friendly'].includes(body.preferences.responseStyle)) {
+        return { valid: false, error: 'invalid_preferences' };
+      }
+      if (body.preferences.timeFormat !== undefined &&
+          !['12h', '24h'].includes(body.preferences.timeFormat)) {
+        return { valid: false, error: 'invalid_preferences' };
+      }
+      if (body.preferences.dateFormat !== undefined &&
+          !['locale', 'DMY', 'MDY', 'YMD'].includes(body.preferences.dateFormat)) {
+        return { valid: false, error: 'invalid_preferences' };
+      }
+    }
     if (Object.keys(body.context).some((key) => !CONTEXT_FIELDS.has(key))) {
       return { valid: false, error: 'invalid_context' };
     }
-    for (const key of ['hasLastReminder', 'hasReminderDraft']) {
+    for (const key of ['hasLastReminder', 'hasReminderDraft', 'hasPendingClarification']) {
       if (body.context[key] !== undefined && typeof body.context[key] !== 'boolean') {
         return { valid: false, error: 'invalid_context' };
       }
@@ -55,7 +81,8 @@ export function validateChatRequest(body) {
       text: body.text.trim(),
       language: body.language,
       now: new Date(body.now).toISOString(),
-      context: body.context || {}
+      context: body.context || {},
+      preferences: body.preferences || {}
     }
   };
 }

@@ -1,6 +1,6 @@
 import { t } from '../i18n.js';
 import { icons } from '../icons.js';
-import { escapeHTML, formatFriendlyDate, formatTime12h } from '../utils.js';
+import { escapeHTML, formatFriendlyDate, formatTime } from '../utils.js';
 
 /**
  * Reminder Review & Confirmation Screen.
@@ -8,6 +8,7 @@ import { escapeHTML, formatFriendlyDate, formatTime12h } from '../utils.js';
  */
 export function renderReminderReviewScreen({
   lang,
+  preferences = { dateFormat: 'locale', timeFormat: '12h' },
   draft,
   isEditing = false,
   isSaved = false,
@@ -24,8 +25,8 @@ export function renderReminderReviewScreen({
   const title = draft?.title || '';
   const date = draft?.date || '';
   const time = draft?.time || '';
-  const friendlyDate = formatFriendlyDate(date, lang);
-  const friendlyTime = formatTime12h(time);
+  const friendlyDate = formatFriendlyDate(date, lang, preferences.dateFormat);
+  const friendlyTime = formatTime(time, preferences.timeFormat);
   const whenText = [friendlyDate, friendlyTime].filter(Boolean).join(', ');
 
   if (isSaved) {

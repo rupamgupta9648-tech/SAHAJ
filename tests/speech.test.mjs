@@ -232,3 +232,24 @@ test('speech recognizer reports no browser support without throwing', () => {
     else globalThis.window = previousWindow;
   }
 });
+
+test('speech player applies saved speech speed, pitch, and voice options', () => {
+  const mocks = installSpeechMocks();
+  try {
+    const preferredVoice = { voiceURI: 'preferred-device-voice', lang: 'en-IN' };
+    globalThis.window.speechSynthesis.getVoices = () => [preferredVoice];
+    const player = new SpeechPlayer();
+    assert.equal(player.speak('A test phrase.', {
+      lang: 'en',
+      rate: 1.15,
+      pitch: 1.2,
+      voiceURI: 'preferred-device-voice'
+    }), true);
+    assert.equal(mocks.spoken.length, 1);
+    assert.equal(mocks.spoken[0].rate, 1.15);
+    assert.equal(mocks.spoken[0].pitch, 1.2);
+    assert.equal(mocks.spoken[0].voice, preferredVoice);
+  } finally {
+    mocks.restore();
+  }
+});

@@ -1,6 +1,6 @@
 import { t } from '../i18n.js';
 import { icons } from '../icons.js';
-import { escapeHTML, formatFriendlyDate, formatTime12h } from '../utils.js';
+import { escapeHTML, formatFriendlyDate, formatTime } from '../utils.js';
 import { renderMicButton } from '../components/micButton.js';
 import { isSpeechRecognitionSupported } from '../speech.js';
 
@@ -10,6 +10,7 @@ import { isSpeechRecognitionSupported } from '../speech.js';
  */
 export function renderVoiceScreen({
   lang,
+  preferences = { dateFormat: 'locale', timeFormat: '12h' },
   micState, // 'idle' | 'listening' | 'processing' | 'success' | 'error'
   transcript,
   statusText,
@@ -50,8 +51,8 @@ export function renderVoiceScreen({
 
   const draftSummaryParts = [];
   if (reminderDraft?.title) draftSummaryParts.push(`${t(lang, 'labelReminderTask')}: ${reminderDraft.title}`);
-  if (reminderDraft?.date) draftSummaryParts.push(`${t(lang, 'labelReminderDate')}: ${formatFriendlyDate(reminderDraft.date, lang)}`);
-  if (reminderDraft?.time) draftSummaryParts.push(`${t(lang, 'labelReminderTime')}: ${formatTime12h(reminderDraft.time)}`);
+  if (reminderDraft?.date) draftSummaryParts.push(`${t(lang, 'labelReminderDate')}: ${formatFriendlyDate(reminderDraft.date, lang, preferences.dateFormat)}`);
+  if (reminderDraft?.time) draftSummaryParts.push(`${t(lang, 'labelReminderTime')}: ${formatTime(reminderDraft.time, preferences.timeFormat)}`);
 
   const chipsHtml = samplePhrases
     .map(

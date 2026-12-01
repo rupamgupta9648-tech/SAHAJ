@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseReminderClarification, parseVoiceCommand, recognizeIntent } from '../js/intentParser.js';
 import {
+  buildReminderDashboard,
   createStore,
   findDueReminders,
   getReminderStatus,
@@ -28,6 +29,7 @@ import { renderReminderReviewScreen } from '../js/screens/reminderReview.js';
 import { renderRemindersScreen, renderReminderModal } from '../js/screens/reminders.js';
 import { renderReadAloudScreen } from '../js/screens/readAloud.js';
 import { renderHelpScreen } from '../js/screens/help.js';
+import { renderReminderHistoryScreen } from '../js/screens/reminderHistory.js';
 
 const FIXED_NOW = new Date(2026, 10, 28, 10, 30, 0); // 2026-11-28 10:30 AM
 
@@ -53,6 +55,34 @@ test('conversation manager resolves follow-ups only against current reminder rec
     reminders: [dentist]
   });
   assert.equal(noLongerExists.status, 'missing');
+});
+
+test('AI conversation summary contains only minimal flags and expires with short-term context', () => {
+  let timestamp = 1000;
+  const conversation = new ConversationManager({ ttlMs: 500, now: () => timestamp });
+  const reminder = { id: 'private-id', title: 'Private task', date: '2026-11-29', time: '17:00' };
+  conversation.rememberReminderAction('create', reminder);
+  conversation.setPendingClarification({
+    intent: 'edit_reminder',
+    reminderId: reminder.id,
+    missingInformation: ['time']
+  });
+  const aiContext = conversation.getAIContext({ reminders: [reminder], hasReminderDraft: true });
+  assert.deepEqual(aiContext, {
+    hasLastReminder: true,
+    lastOperation: 'create',
+    hasReminderDraft: true,
+    hasPendingClarification: true
+  });
+  assert.equal(JSON.stringify(aiContext).includes('Private task'), false);
+  assert.equal(JSON.stringify(aiContext).includes('private-id'), false);
+  timestamp += 501;
+  assert.deepEqual(conversation.getAIContext({ reminders: [reminder] }), {
+    hasLastReminder: false,
+    lastOperation: null,
+    hasReminderDraft: false,
+    hasPendingClarification: false
+  });
 });
 
 test('conversation manager reports ambiguous reminder references instead of guessing', () => {
@@ -89,6 +119,24 @@ test('conversation manager expires old references and pending clarifications', (
     conversation.resolveReminder({ reference: 'change it', reminders: [reminder] }).status,
     'missing'
   );
+});
+
+test('conversation manager clear removes short-term references and pending clarification', () => {
+  const conversation = new ConversationManager();
+  const reminder = { id: 'r1', title: 'Call Rahul', date: '2026-11-29', time: '17:00' };
+  conversation.rememberReminderAction('create', reminder);
+  conversation.setPendingClarification({
+    intent: 'edit_reminder',
+    reminderId: reminder.id,
+    missingInformation: ['time']
+  });
+
+  conversation.clear();
+
+  assert.equal(conversation.events.length, 0);
+  assert.equal(conversation.pendingClarification, null);
+  assert.equal(conversation.getLastReminder([reminder]), null);
+  assert.equal(conversation.resolveReminder({ reference: 'change it', reminders: [reminder] }).status, 'missing');
 });
 
 test('conversation manager supports correction clarifications and "what else" list context', () => {
@@ -345,6 +393,82 @@ test('uncertain AI destructive intent requests clarification and does not gain a
   assert.equal(Object.hasOwn(sentContext, 'lastReminderId'), false);
 });
 
+test('AI receives only opted-in style and format preferences, never local reminder fields', async () => {
+  const saved = {
+    personalizationEnabled: true,
+    responseStyle: 'friendly',
+    timeFormat: '24h',
+    dateFormat: 'DMY',
+    language: 'hi',
+    voiceURI: 'device-voice-private',
+    speechRate: 1.15,
+    reminderNotifications: false
+  };
+  let requestBody;
+  await recognizeIntent('What do I have tomorrow?', 'hi', FIXED_NOW, {
+    preferences: saved,
+    reminders: [{ id: 'local-id', title: 'Private appointment', date: '2026-11-29', time: '10:00' }],
+    fetchImpl: async (_url, request) => {
+      requestBody = JSON.parse(request.body);
+      return {
+        ok: true,
+        json: async () => ({
+          intent: 'list_reminders',
+          action: 'list',
+          taskDescription: '',
+          title: '',
+          date: '2026-11-29',
+          time: null,
+          reminderId: null,
+          confidence: 0.95,
+          missingInformation: [],
+          recipient: '',
+          message: '',
+          text: '',
+          targetLang: null,
+          reply: ''
+        })
+      };
+    }
+  });
+  assert.deepEqual(requestBody.preferences, {
+    responseStyle: 'friendly',
+    timeFormat: '24h',
+    dateFormat: 'DMY'
+  });
+  assert.equal(requestBody.language, 'hi');
+  assert.equal(JSON.stringify(requestBody).includes('device-voice-private'), false);
+  assert.equal(JSON.stringify(requestBody).includes('Private appointment'), false);
+  assert.equal(JSON.stringify(requestBody).includes('local-id'), false);
+
+  await recognizeIntent('Hello', 'hi', FIXED_NOW, {
+    preferences: { ...saved, personalizationEnabled: false },
+    fetchImpl: async (_url, request) => {
+      requestBody = JSON.parse(request.body);
+      return {
+        ok: true,
+        json: async () => ({
+          intent: 'general_conversation',
+          action: 'conversation',
+          taskDescription: '',
+          title: '',
+          date: null,
+          time: null,
+          reminderId: null,
+          confidence: 0.9,
+          missingInformation: [],
+          recipient: '',
+          message: '',
+          text: '',
+          targetLang: null,
+          reply: 'नमस्ते!'
+        })
+      };
+    }
+  });
+  assert.deepEqual(requestBody.preferences, {});
+});
+
 test('normalizes AI intent responses and falls back on API failure', async () => {
   assert.equal(normalizeAIIntent({ intent: 'nonsense' }), null);
   assert.equal(normalizeAIIntent({ intent: 'update_reminder', time: '18:00' }).time, '18:00');
@@ -430,7 +554,7 @@ test('store starts with zero fake reminders and supports full CRUD + undo', () =
   assert.equal(s.getReminders().length, 1);
 });
 
-test('all 8 screens render clean HTML across en, hi, and hinglish without errors', () => {
+test('all screens render clean HTML across en, hi, and hinglish without errors', () => {
   const noop = () => {};
   for (const lang of ['en', 'hi', 'hinglish']) {
     assert.ok(renderWelcomeScreen({ lang, onGetStarted: noop }).html.includes('SAHAJ'));
@@ -460,9 +584,17 @@ test('all 8 screens render clean HTML across en, hi, and hinglish without errors
       lang, reminders: [], onAddClick: noop, onSpeakReminder: noop,
       onToggleComplete: noop, onEditReminder: noop, onDeleteReminder: noop
     }).html.includes('add-reminder-btn'));
+    assert.ok(renderReminderHistoryScreen({
+      lang,
+      dashboard: buildReminderDashboard([], []),
+      filters: { search: '', date: '', status: 'all', category: 'all', sort: 'newest' },
+      onApplyFilters: noop,
+      onResetFilters: noop,
+      onBack: noop
+    }).html.includes('history-heading'));
     assert.ok(renderReminderModal({
       lang, initialReminder: null, onSave: noop, onClose: noop, onSpeakInstead: noop
-    }).html.includes('reminder-form'));
+    }).html.includes('reminder-category-input'));
     assert.ok(renderReadAloudScreen({
       lang, text: '', ttsState: 'idle', errorNotice: 'Test error', voices: [], selectedVoiceURI: '', rate: 1,
       onBack: noop, onTextChange: noop, onClearText: noop, onLoadSample: noop,

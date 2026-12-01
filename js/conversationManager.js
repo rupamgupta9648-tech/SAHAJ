@@ -92,6 +92,21 @@ export class ConversationManager {
     return event ? [...event.reminderIds] : [];
   }
 
+  getAIContext({ reminders = [], hasReminderDraft = false } = {}) {
+    this.expire();
+    const lastEvent = this.events[this.events.length - 1];
+    const hasLastReminder = Boolean(this.getLastReminder(reminders));
+    const lastOperation = lastEvent?.type === 'reminder'
+      ? ({ create: 'create', update: 'update', delete: 'delete' }[lastEvent.action] || null)
+      : null;
+    return {
+      hasLastReminder,
+      lastOperation,
+      hasReminderDraft: Boolean(hasReminderDraft),
+      hasPendingClarification: Boolean(this.pendingClarification)
+    };
+  }
+
   getOtherReminderExclusions(reminders) {
     const listedIds = this.getLastListedReminderIds();
     if (listedIds.length) return listedIds;

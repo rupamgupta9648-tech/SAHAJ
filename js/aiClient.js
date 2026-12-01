@@ -72,6 +72,7 @@ export async function requestAIIntent({
   language = 'en',
   now = new Date(),
   context = {},
+  preferences = {},
   endpoint = DEFAULT_ENDPOINT,
   fetchImpl = globalThis.fetch,
   timeoutMs = 12_000
@@ -91,7 +92,8 @@ export async function requestAIIntent({
         text,
         language,
         now: now.toISOString(),
-        context
+        context,
+        preferences
       }),
       signal: controller?.signal
     });

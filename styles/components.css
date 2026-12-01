@@ -173,6 +173,25 @@
   background-color: var(--purple-pale);
 }
 
+.header-preferences-btn {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  flex: 0 0 var(--touch-min);
+  display: grid;
+  place-items: center;
+  color: var(--text-main);
+  border-radius: var(--radius-btn);
+}
+
+.header-preferences-btn:hover {
+  background-color: var(--purple-pale);
+}
+
+.header-preferences-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
 .brand-logo-img {
   width: 40px;
   height: 40px;

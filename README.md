@@ -15,7 +15,9 @@ SAHAJ is a calm, voice-first accessibility web application designed for elderly 
 - **Message Review & Confirmation:** Prepares spoken messages for explicit review and sends only after confirmation. The Node backend supports Twilio SMS and WhatsApp, approved recipient numbers, and provider delivery-status callbacks. Without provider setup, it reports that sending is unavailable rather than simulating delivery.
 - **AI Messaging Assistant:** Routes signed, allowlisted inbound SMS and WhatsApp messages through the existing intent parser, conversation manager, reminder-operation validators, and response composer. It supports reminder creation, edits, queries, confirmations, and English/Hinglish follow-ups without giving the model access to reminder records.
 - **Reminders Management:** Create reminders by voice or accessible form, edit, mark complete/upcoming, and delete with undo. Starts empty with no fake pre-populated data.
-- **Read Text Aloud (TTS):** Uses browser `speechSynthesis` with Play, Pause, Resume, Stop, speaking indicator, device voice selection, and slow/normal reading speed.
+- **Reminder History Dashboard:** Shows created, completed, pending, and overdue counts from stored reminders; charts actual recent lifecycle activity and lists recent events. Search and filter activity by date, current reminder status, and category, then sort newest-first or oldest-first. The dashboard is reachable from Reminders and leaves the existing three-item bottom navigation unchanged.
+- **User Preferences:** Settings let users choose English, Hindi, or Hinglish; concise or friendly confirmations; available device voice, speech speed and pitch; 12/24-hour time; date ordering; and in-app/spoken reminder alerts. Preferences are stored in the browser's LocalStorage, can be reset, and are not sent to external services. Voice choices depend on browser/device support.
+- **Read Text Aloud (TTS):** Uses browser `speechSynthesis` with Play, Pause, Resume, Stop, speaking indicator, device voice selection, and adjustable reading speed.
 - **Accessible Help & Guidance:** Five step-by-step guides with spoken playback (*Hear Instructions Aloud*).
 
 ## Running Locally
@@ -180,6 +182,80 @@ Additional messaging settings:
 - `MESSAGE_SEND_RATE_LIMIT_MAX`: per-IP sends per window (default: `5`).
 - `MESSAGE_SEND_GLOBAL_RATE_LIMIT_MAX`: total sends per server process/window
   (default: `20`).
+
+## Phase 5: Reminder History
+
+Reminder records and their history are stored in browser `localStorage` using
+the existing store. The structured `sahaj_reminder_history` key preserves event
+timestamps and snapshots of each reminder's title, scheduled date/time, and
+category. History is local to this browser profile and device; it is not sent to
+the AI provider or the messaging backend.
+
+The history timeline records create, edit, completion, reopening, deletion,
+undo/restore, and overdue events. Existing reminders are locally backfilled
+with their available creation and completion timestamps when history is first
+opened. Overdue events are reconciled while the app is open and when history is
+opened; the browser cannot record events while the app and browser are closed.
+
+The history dashboard calculates total created from unique reminder creation
+events plus current records, and completed/pending/overdue counts from current
+stored reminder states. Activity bars count actual stored history events for
+each of the last seven local calendar days. Filters affect recent activity and
+the chart; counts summarize all current records and do not change with filters.
+Only the ten most recent matching events are rendered at once so large histories
+do not create an unbounded page.
+
+Each reminder can use one of the local categories Health, Appointments,
+Home & household, Personal, or Other. New reminders can choose a category
+explicitly or select automatic classification, which uses only local title
+keywords. History can be searched and filtered by event date, event type, and
+category, and sorted newest-first or oldest-first. Clearing browser site data
+or using a different browser profile removes this local history.
+
+## User Preferences
+
+Open Settings with the gear button in the header. Preferences can be changed and
+saved together or reset to defaults. Language, response style, supported
+text-to-speech voice/rate/pitch, displayed time/date formats, in-app reminder
+alerts, and spoken reminder alerts are stored locally under
+`sahaj_preferences`; existing `sahaj_language` data is kept in sync for
+compatibility. No personal details are inferred. Voice choices are local to the
+device/browser, and this feature does not request operating-system notification
+permission: in-app alerts only run while SAHAJ is open.
+AI preference-aware replies are separately opt-in through “Use my preferences
+for AI replies”. When enabled, only the selected response style and date/time
+formats are sent alongside the selected UI language and a few short-term
+conversation flags. Voice selection, reminder records, task details, and
+personal details are never sent as preference context. Disabling the option
+removes style/format preferences from AI requests; the selected language
+remains necessary for the existing multilingual intent pipeline.
+
+The Settings privacy section can clear in-memory conversation context (including
+pending clarifications) or clear reminder history after confirmation. Clearing
+history does not delete reminder records, and historical events are not recreated
+from existing reminders after the clear. New activity can add new history events.
+Conversation context is not saved across reloads and expires after 10 minutes.
+Reminder history has no automatic age-based expiration; users can clear it from
+Settings. Preferences can be reset to defaults after confirmation, which also
+turns off AI preference personalization.
+
+This is a local-first application: LocalStorage data is scoped to the current
+browser profile and origin, is not encrypted by SAHAJ, and is not synchronized
+between devices. There is no account identity or user-level isolation in the
+browser app. Anyone with access to the same browser profile may be able to access
+its stored reminders and history. Clearing browser site data removes those
+records. The app does not persist conversation transcripts; its short-lived
+in-memory context is separate from reminder history.
+
+### Phase 5 audit status
+
+The Phase 5 audit report is in
+[PHASE5-COMPLETION-REPORT.md](./PHASE5-COMPLETION-REPORT.md). The latest complete
+`npm test` run passed all 94 tests. These tests cover local history, dashboard
+analytics, preferences, personalization request minimization, privacy controls,
+and mocked Phase 1–4 integrations. Live AI and SMS/WhatsApp provider requests
+were not verified because provider credentials are not configured; live
+microphone behavior also depends on browser permissions and device support.
 
 ## Running Tests
 ```bash

@@ -253,7 +253,7 @@ export class SpeechPlayer {
     return voices[0];
   }
 
-  speak(text, { lang = 'en', rate = 0.95, voiceURI = '', onState, onError } = {}) {
+  speak(text, { lang = 'en', rate = 0.95, pitch = 1, voiceURI = '', onState, onError } = {}) {
     if (!isTTSSupported() || typeof SpeechSynthesisUtterance === 'undefined') {
       onError?.('unsupported');
       return false;
@@ -285,7 +285,7 @@ export class SpeechPlayer {
       if (voice) utterance.voice = voice;
       utterance.lang = resolvedLang;
       utterance.rate = rate;
-      utterance.pitch = 1.0;
+      utterance.pitch = pitch;
 
       utterance.onstart = () => {
         if (myPlaybackId !== this.playbackId) return;

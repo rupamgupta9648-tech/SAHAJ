@@ -9,15 +9,20 @@ export function escapeHTML(value) {
     .replace(/'/g, '&#39;');
 }
 
-export function formatTime12h(time24) {
+export function formatTime(time24, format = '12h') {
   if (!time24 || !time24.includes(':')) return time24 || '';
   const [hStr, mStr] = time24.split(':');
   const h = parseInt(hStr, 10);
   const m = parseInt(mStr, 10);
   if (Number.isNaN(h) || Number.isNaN(m)) return time24;
+  if (format === '24h') return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   const suffix = h >= 12 ? 'PM' : 'AM';
   const hour12 = h % 12 === 0 ? 12 : h % 12;
   return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatTime12h(time24) {
+  return formatTime(time24, '12h');
 }
 
 export function getTodayISO(offsetDays = 0, now = new Date()) {
@@ -25,7 +30,21 @@ export function getTodayISO(offsetDays = 0, now = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export function formatFriendlyDate(dateISO, lang = 'en') {
+export function formatCalendarDate(dateISO, lang = 'en', format = 'locale') {
+  if (!dateISO) return '';
+  const [y, m, d] = dateISO.split('-').map(Number);
+  if (!y || !m || !d) return dateISO;
+  if (format === 'DMY') return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+  if (format === 'MDY') return `${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}/${y}`;
+  if (format === 'YMD') return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return new Date(y, m - 1, d).toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  });
+}
+
+export function formatFriendlyDate(dateISO, lang = 'en', format = 'locale') {
   if (!dateISO) return '';
   const now = new Date();
   const todayISO = getTodayISO(0, now);
@@ -34,14 +53,7 @@ export function formatFriendlyDate(dateISO, lang = 'en') {
   if (dateISO === todayISO) return t(lang, 'todayLabel');
   if (dateISO === tmrISO) return t(lang, 'tomorrowLabel');
 
-  const [y, m, d] = dateISO.split('-').map(Number);
-  if (!y || !m || !d) return dateISO;
-  const parsed = new Date(y, m - 1, d);
-  return parsed.toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
-  });
+  return formatCalendarDate(dateISO, lang, format);
 }
 
 const VALIDATION_ERROR_KEYS = {

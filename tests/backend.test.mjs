@@ -26,10 +26,22 @@ const requestBody = {
 
 test('validates AI chat input and keeps conversational context minimal', () => {
   assert.equal(validateChatRequest(requestBody).valid, true);
+  assert.deepEqual(validateChatRequest({
+    ...requestBody,
+    preferences: { responseStyle: 'friendly', timeFormat: '24h', dateFormat: 'DMY' }
+  }).value.preferences, { responseStyle: 'friendly', timeFormat: '24h', dateFormat: 'DMY' });
   assert.equal(validateChatRequest({ ...requestBody, text: '  ' }).valid, false);
   assert.equal(validateChatRequest({ ...requestBody, language: 'fr' }).valid, false);
   assert.equal(
     validateChatRequest({ ...requestBody, context: { reminderTitle: 'Private data' } }).valid,
+    false
+  );
+  assert.equal(
+    validateChatRequest({ ...requestBody, preferences: { reminderTitle: 'Private data' } }).valid,
+    false
+  );
+  assert.equal(
+    validateChatRequest({ ...requestBody, preferences: { timeFormat: 'guess' } }).valid,
     false
   );
 });
@@ -270,11 +282,20 @@ test('OpenAI provider uses the Responses API and validates structured intent dat
     text: 'What reminders do I have tomorrow?',
     language: 'en',
     now: requestBody.now,
-    context: requestBody.context
+    context: requestBody.context,
+    preferences: { responseStyle: 'friendly', timeFormat: '24h', dateFormat: 'DMY' }
   });
   assert.equal(request.model, 'gpt-6-luna');
   assert.equal(request.text.format.type, 'json_schema');
   assert.equal(request.store, false);
+  const promptRequest = JSON.parse(request.input[1].content);
+  assert.deepEqual(promptRequest.preferences, {
+    responseStyle: 'friendly',
+    timeFormat: '24h',
+    dateFormat: 'DMY'
+  });
+  assert.match(request.input[0].content, /selected language is an explicit user preference/);
+  assert.match(request.input[0].content, /Never invent reminder records or personal details/);
   assert.equal(result.intent, 'list_reminders');
   assert.equal(result.date, '2026-12-01');
 });

@@ -149,6 +149,19 @@ export function composeOperationResponse({ operation, confirmed, language = 'en'
   });
 }
 
+export function personalizeResponse(message, { language = 'en', responseStyle = 'concise' } = {}) {
+  const response = String(message || '').trim();
+  if (responseStyle !== 'friendly' || !response) return response;
+  const isConfirmedOperation = /\b(reminder set|updated\b|deleted the\b)\b|रिमाइंडर (सेट|हटा|बदल)|का रिमाइंडर.{0,12}बदल|reminder delete ho gaya|update ho gaya/i.test(response);
+  if (!isConfirmedOperation) return response;
+  const followUp = language === 'hi'
+    ? 'और किसी चीज़ में मदद चाहिए तो बताइए।'
+    : language === 'hinglish'
+      ? 'Aur kisi cheez mein help chahiye toh bataiye.'
+      : 'Let me know if you need anything else.';
+  return `${response} ${followUp}`;
+}
+
 export function presentAssistantResponse(message, { language = 'en', onDisplay, speak } = {}) {
   const response = String(message || '').trim();
   if (!response) return '';

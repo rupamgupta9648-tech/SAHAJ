@@ -1,10 +1,15 @@
 import { LANGUAGES, getLangMeta, t } from './i18n.js';
 import { icons } from './icons.js';
-import { findDueReminders, store, validateReminderInput } from './store.js';
+import {
+  buildReminderDashboard,
+  findDueReminders,
+  store,
+  validateReminderInput
+} from './store.js';
 import {
   escapeHTML,
   formatFriendlyDate,
-  formatTime12h,
+  formatTime,
   getReminderValidationMessage,
   getTodayISO
 } from './utils.js';
@@ -26,6 +31,7 @@ import {
 import {
   composeContextualResponse,
   composeOperationResponse,
+  personalizeResponse,
   presentAssistantResponse
 } from './responseComposer.js';
 
@@ -36,6 +42,8 @@ import { renderVoiceScreen } from './screens/voice.js';
 import { renderMessageReviewScreen } from './screens/messageReview.js';
 import { renderReminderReviewScreen } from './screens/reminderReview.js';
 import { renderRemindersScreen, renderReminderModal } from './screens/reminders.js';
+import { renderReminderHistoryScreen } from './screens/reminderHistory.js';
+import { renderPreferencesScreen } from './screens/preferences.js';
 import { renderReadAloudScreen } from './screens/readAloud.js';
 import { renderHelpScreen } from './screens/help.js';
 
@@ -47,6 +55,8 @@ const VALID_SCREENS = new Set([
   'message-review',
   'reminder-review',
   'reminders',
+  'history',
+  'preferences',
   'read-aloud',
   'help'
 ]);
@@ -169,6 +179,7 @@ let messageStatusPollTimer = null;
 
 const appState = {
   lang: store.getLanguage(),
+  preferences: store.getPreferences(),
   screen: store.isOnboarded() ? 'home' : 'welcome',
   previousScreen: 'home',
   conversation: new ConversationManager(),
@@ -215,14 +226,21 @@ const appState = {
     ttsState: 'idle',
     errorNotice: '',
     voices: [],
-    selectedVoiceURI: '',
-    rate: 0.98
+    selectedVoiceURI: store.getPreferences().voiceURI,
+    rate: store.getPreferences().speechRate
   },
 
   // Help state
   help: {
     selectedTopicId: null,
     isReadingTopic: false
+  },
+  historyFilters: {
+    search: '',
+    date: '',
+    status: 'all',
+    category: 'all',
+    sort: 'newest'
   }
 };
 
@@ -256,7 +274,13 @@ function showAssistantResponse(type, options = {}) {
 }
 
 function showAssistantMessage(message) {
-  presentAssistantResponse(message, {
+  const personalized = personalizeResponse(message, {
+    language: appState.lang,
+    responseStyle: appState.preferences.personalizationEnabled
+      ? appState.preferences.responseStyle
+      : 'concise'
+  });
+  presentAssistantResponse(personalized, {
     language: appState.lang,
     onDisplay: (text) => {
       appState.voice.assistantReply = text;
@@ -267,8 +291,17 @@ function showAssistantMessage(message) {
   return message;
 }
 
-function speakAssistantResponse(text, lang = appState.lang) {
+function speakWithPreferences(text, options = {}) {
   return speechPlayer.speak(text, {
+    rate: appState.preferences.speechRate,
+    pitch: appState.preferences.speechPitch,
+    voiceURI: appState.preferences.voiceURI,
+    ...options
+  });
+}
+
+function speakAssistantResponse(text, lang = appState.lang) {
+  return speakWithPreferences(text, {
     lang,
     onError: (errorCode) => {
       if (appState.screen !== 'voice') return;
@@ -312,10 +345,23 @@ function syncDocumentLanguage() {
   }
 }
 
+function formatAppDate(date, lang = appState.lang) {
+  return formatFriendlyDate(date, lang, appState.preferences.dateFormat);
+}
+
+function formatAppTime(time) {
+  return formatTime(time, appState.preferences.timeFormat);
+}
+
 function setLanguage(langId, { notify = false, speakFeedback = false } = {}) {
+  const preferences = store.setLanguage(langId);
+  if (!preferences) {
+    showToast(t(appState.lang, 'preferencesSaveFailed'));
+    return;
+  }
   appState.lang = langId;
-  appState.readAloud.selectedVoiceURI = '';
-  store.setLanguage(langId);
+  appState.preferences = preferences;
+  appState.readAloud.selectedVoiceURI = appState.preferences.voiceURI;
   syncDocumentLanguage();
 
   if (notify) {
@@ -324,7 +370,7 @@ function setLanguage(langId, { notify = false, speakFeedback = false } = {}) {
     announce(msg);
   }
   if (speakFeedback) {
-    speechPlayer.speak(t(langId, 'langChangedToast'), { lang: langId });
+    speakAssistantResponse(t(langId, 'langChangedToast'), langId);
   }
 }
 
@@ -365,12 +411,16 @@ function renderChrome() {
       <div class="lang-selector-group" role="group" aria-label="Language selection">
         ${langPillsHtml}
       </div>
+      <button type="button" id="header-preferences-btn" class="header-preferences-btn" aria-label="${escapeHTML(t(appState.lang, 'preferencesOpen'))}" title="${escapeHTML(t(appState.lang, 'preferencesOpen'))}">
+        ${icons.settings}
+      </button>
     </div>
   `;
 
   headerEl.querySelector('#header-brand-btn')?.addEventListener('click', () => {
     navigateTo('home');
   });
+  headerEl.querySelector('#header-preferences-btn')?.addEventListener('click', () => navigateTo('preferences'));
 
   headerEl.querySelectorAll('[data-header-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -389,7 +439,9 @@ function renderChrome() {
     { id: 'help', label: t(appState.lang, 'navHelp'), icon: icons.helpCircle }
   ];
 
-  const activeNavId = ['reminders', 'help'].includes(appState.screen) ? appState.screen : 'home';
+  const activeNavId = ['reminders', 'history', 'help'].includes(appState.screen)
+    ? appState.screen === 'history' ? 'reminders' : appState.screen
+    : appState.screen === 'preferences' ? '' : 'home';
 
   navEl.innerHTML = `
     <div class="bottom-nav-inner">
@@ -730,7 +782,7 @@ function buildReminderClarificationPrompt(parsed, lang) {
   }
   return t(lang, 'clarifyAskTime')
     .replace('{title}', parsed.title)
-    .replace('{date}', formatFriendlyDate(parsed.date, lang));
+    .replace('{date}', formatAppDate(parsed.date, lang));
 }
 
 function enterVoiceClarification(draft, promptText, errorText = '') {
@@ -898,8 +950,8 @@ function handleUpdateReminder(parsed) {
   appState.voice.micState = 'success';
   const changes = [];
   if (patch.title) changes.push(`task ${patch.title}`);
-  if (patch.date) changes.push(formatFriendlyDate(patch.date, appState.lang));
-  if (patch.time) changes.push(formatTime12h(patch.time));
+  if (patch.date) changes.push(formatAppDate(patch.date, appState.lang));
+  if (patch.time) changes.push(formatAppTime(patch.time));
   showAssistantMessage(composeOperationResponse({ operation: 'update', confirmed: true, language: appState.lang,
     title: updated.title,
     change: changes.join(', ')
@@ -977,11 +1029,11 @@ function handleQueryReminders(parsed) {
   appState.voice.micState = 'success';
   const items = matches.map((item) => ({
     title: item.title,
-    when: `${formatFriendlyDate(item.date, appState.lang)}, ${formatTime12h(item.time)}`
+    when: `${formatAppDate(item.date, appState.lang)}, ${formatAppTime(item.time)}`
   }));
   showAssistantResponse(matches.length ? 'list' : 'no-results', {
     items,
-    dateLabel: date ? formatFriendlyDate(date, appState.lang) : ''
+    dateLabel: date ? formatAppDate(date, appState.lang) : ''
   });
 }
 
@@ -1015,7 +1067,8 @@ function processVoiceCommand(rawText, token = voiceSessionToken) {
     const parsed = await recognizeIntent(cleanText, appState.lang, new Date(), {
       conversationManager: appState.conversation,
       reminders: store.getReminders(),
-      hasReminderDraft: Boolean(appState.voice.reminderDraft)
+      hasReminderDraft: Boolean(appState.voice.reminderDraft),
+      preferences: appState.preferences
     });
     if (token !== voiceSessionToken || appState.screen !== 'voice') return;
     if (
@@ -1231,7 +1284,7 @@ function openReminderModal(existingReminder = null) {
       close({ restoreFocus: false });
       startVoiceSession();
     },
-    onSave: ({ title, date, time }) => {
+    onSave: ({ title, date, time, category }) => {
       const validation = validateReminderDraft(
         { title, date, time },
         appState.lang,
@@ -1246,10 +1299,10 @@ function openReminderModal(existingReminder = null) {
       }
 
       if (existingReminder) {
-        store.updateReminder(existingReminder.id, { title, date, time });
+        store.updateReminder(existingReminder.id, { title, date, time, category });
         showToast(t(appState.lang, 'reminderUpdatedToast'));
       } else {
-        store.addReminder({ title, date, time, language: appState.lang });
+        store.addReminder({ title, date, time, category, language: appState.lang });
         showToast(t(appState.lang, 'reminderAddedToast'));
       }
       close({ restoreFocus: false });
@@ -1301,6 +1354,7 @@ function renderCurrentScreen() {
     case 'voice':
       return renderVoiceScreen({
         lang,
+        preferences: appState.preferences,
         ...appState.voice,
         onBack: () => {
           voiceRecognizer.abort();
@@ -1382,7 +1436,7 @@ function renderCurrentScreen() {
         onListen: () => {
           const d = appState.messageReview.draft;
           if (d) {
-            speechPlayer.speak(`${d.recipient}: ${d.message}`, { lang });
+            speakWithPreferences(`${d.recipient}: ${d.message}`, { lang });
           }
         },
         onSendConfirm: async () => {
@@ -1424,7 +1478,7 @@ function renderCurrentScreen() {
             writeSessionJSON(SESSION_KEYS.DRAFT, null);
             render();
             const spoken = t(lang, 'messageSentSpoken').replace('{recipient}', d.recipient);
-            speechPlayer.speak(spoken, { lang });
+            speakWithPreferences(spoken, { lang });
             pollMessageStatus(result.messageId);
           } catch (error) {
             appState.messageReview.isSending = false;
@@ -1448,7 +1502,7 @@ function renderCurrentScreen() {
               });
             }
             render();
-            speechPlayer.speak(appState.messageReview.messageError, { lang });
+            speakWithPreferences(appState.messageReview.messageError, { lang });
           }
         },
         onCancel: () => {
@@ -1494,6 +1548,7 @@ function renderCurrentScreen() {
         : '';
       return renderReminderReviewScreen({
         lang,
+        preferences: appState.preferences,
         draft: appState.reminderReview.draft,
         isEditing: appState.reminderReview.isEditing,
         isSaved: appState.reminderReview.isSaved,
@@ -1537,9 +1592,9 @@ function renderCurrentScreen() {
           if (!d) return;
           const spoken = t(lang, 'reminderReviewSpoken')
             .replace('{title}', d.title)
-            .replace('{date}', formatFriendlyDate(d.date, lang))
-            .replace('{time}', formatTime12h(d.time));
-          speechPlayer.speak(spoken, { lang });
+            .replace('{date}', formatAppDate(d.date, lang))
+            .replace('{time}', formatAppTime(d.time));
+          speakWithPreferences(spoken, { lang });
         },
         onConfirmSave: () => {
           const d = appState.reminderReview.draft;
@@ -1566,7 +1621,7 @@ function renderCurrentScreen() {
             announce(appState.reminderReview.validationError);
             presentAssistantResponse(appState.reminderReview.validationError, {
               language: lang,
-              speak: (text, { lang: speechLang }) => speechPlayer.speak(text, { lang: speechLang })
+              speak: (text, { lang: speechLang }) => speakWithPreferences(text, { lang: speechLang })
             });
             return;
           }
@@ -1578,13 +1633,18 @@ function renderCurrentScreen() {
           appState.reminderReview.validationError = '';
           writeSessionJSON(SESSION_KEYS.REMINDER_DRAFT, null);
           render();
-          const whenText = `${formatFriendlyDate(saved.date, lang)}, ${formatTime12h(saved.time)}`;
-          const confirmation = composeOperationResponse({
+          const whenText = `${formatAppDate(saved.date, lang)}, ${formatAppTime(saved.time)}`;
+          const confirmation = personalizeResponse(composeOperationResponse({
             operation: 'create',
             confirmed: true,
             language: lang,
             title: saved.title,
             when: whenText
+          }), {
+            language: lang,
+            responseStyle: appState.preferences.personalizationEnabled
+              ? appState.preferences.responseStyle
+              : 'concise'
           });
           presentAssistantResponse(confirmation, {
             language: lang,
@@ -1594,7 +1654,7 @@ function renderCurrentScreen() {
                 render();
               }
             },
-            speak: (text, { lang: speechLang }) => speechPlayer.speak(text, { lang: speechLang })
+            speak: (text, { lang: speechLang }) => speakWithPreferences(text, { lang: speechLang })
           });
         },
         onCancel: () => {
@@ -1621,6 +1681,7 @@ function renderCurrentScreen() {
     case 'reminders':
       return renderRemindersScreen({
         lang,
+        preferences: appState.preferences,
         reminders: store.getReminders(),
         onAddClick: () => openReminderModal(null),
         onSpeakReminder: () => startVoiceSession(),
@@ -1653,7 +1714,95 @@ function renderCurrentScreen() {
               }
             });
           }
-        }
+        },
+        onHistoryClick: () => navigateTo('history')
+      });
+
+    case 'history':
+      return renderReminderHistoryScreen({
+        lang,
+        preferences: appState.preferences,
+        dashboard: buildReminderDashboard(
+          store.getReminders(),
+          store.getReminderHistory(),
+          { ...appState.historyFilters, now: new Date() }
+        ),
+        filters: appState.historyFilters,
+        onApplyFilters: (nextFilters) => {
+          appState.historyFilters = {
+            ...appState.historyFilters,
+            ...nextFilters
+          };
+          render();
+        },
+        onResetFilters: () => {
+          appState.historyFilters = {
+            search: '',
+            date: '',
+            status: 'all',
+            category: 'all',
+            sort: 'newest'
+          };
+          render();
+        },
+        onBack: () => navigateTo('reminders')
+      });
+
+    case 'preferences':
+      refreshVoices();
+      return renderPreferencesScreen({
+        lang,
+        preferences: appState.preferences,
+        voices: appState.readAloud.voices,
+        onSave: (values) => {
+          const preferences = store.updatePreferences(values);
+          if (!preferences) {
+            showToast(t(appState.lang, 'preferencesSaveFailed'));
+            return;
+          }
+          appState.preferences = preferences;
+          appState.lang = appState.preferences.language;
+          appState.readAloud.selectedVoiceURI = appState.preferences.voiceURI;
+          appState.readAloud.rate = appState.preferences.speechRate;
+          render();
+          showToast(t(appState.lang, 'preferencesSaved'));
+        },
+        onReset: () => {
+          if (!window.confirm(t(appState.lang, 'preferencesResetConfirm'))) return;
+          const preferences = store.resetPreferences();
+          if (!preferences) {
+            showToast(t(appState.lang, 'preferencesResetFailed'));
+            return;
+          }
+          appState.preferences = preferences;
+          appState.lang = appState.preferences.language;
+          appState.readAloud.selectedVoiceURI = appState.preferences.voiceURI;
+          appState.readAloud.rate = appState.preferences.speechRate;
+          render();
+          showToast(t(appState.lang, 'preferencesResetDone'));
+        },
+        onClearConversation: () => {
+          if (!window.confirm(t(appState.lang, 'preferencesClearConversationConfirm'))) return;
+          appState.conversation.clear();
+          showToast(t(appState.lang, 'preferencesClearConversationDone'));
+        },
+        onClearReminderHistory: () => {
+          if (!window.confirm(t(appState.lang, 'preferencesClearReminderHistoryConfirm'))) return;
+          const result = store.clearReminderHistory();
+          if (!result.ok) {
+            showToast(t(appState.lang, 'preferencesClearFailed'));
+            return;
+          }
+          appState.historyFilters = {
+            search: '',
+            date: '',
+            status: 'all',
+            category: 'all',
+            sort: 'newest'
+          };
+          showToast(t(appState.lang, 'preferencesClearReminderHistoryDone'));
+        },
+        onBack: () => navigateTo('home')
       });
 
     case 'read-aloud':
@@ -1689,6 +1838,12 @@ function renderCurrentScreen() {
           render();
         },
         onVoiceChange: (uri) => {
+          const preferences = store.updatePreferences({ voiceURI: uri });
+          if (!preferences) {
+            showToast(t(appState.lang, 'preferencesSaveFailed'));
+            return;
+          }
+          appState.preferences = preferences;
           appState.readAloud.selectedVoiceURI = uri;
           appState.readAloud.errorNotice = '';
           if (appState.readAloud.ttsState !== 'idle') {
@@ -1698,6 +1853,12 @@ function renderCurrentScreen() {
           }
         },
         onRateChange: (rate) => {
+          const preferences = store.updatePreferences({ speechRate: rate });
+          if (!preferences) {
+            showToast(t(appState.lang, 'preferencesSaveFailed'));
+            return;
+          }
+          appState.preferences = preferences;
           appState.readAloud.rate = rate;
           appState.readAloud.errorNotice = '';
           if (appState.readAloud.ttsState !== 'idle') {
@@ -1710,10 +1871,11 @@ function renderCurrentScreen() {
           const textToRead = appState.readAloud.text.trim();
           if (!textToRead) return;
           appState.readAloud.errorNotice = '';
-          speechPlayer.speak(textToRead, {
+          speakWithPreferences(textToRead, {
             lang,
             rate: appState.readAloud.rate,
             voiceURI: appState.readAloud.selectedVoiceURI,
+            pitch: appState.preferences.speechPitch,
             onState: (nextState) => {
               appState.readAloud.ttsState = nextState;
               if (appState.screen === 'read-aloud') {
@@ -1758,9 +1920,8 @@ function renderCurrentScreen() {
         },
         onHearTopic: (topic) => {
           const fullText = `${topic.title} ${topic.steps.join(' ')}`;
-          speechPlayer.speak(fullText, {
+          speakWithPreferences(fullText, {
             lang,
-            rate: 0.92,
             onState: (nextState) => {
               appState.help.isReadingTopic = nextState === 'speaking';
               if (appState.screen === 'help') {
@@ -1825,8 +1986,8 @@ function showReminderAlert(reminder) {
   const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   activeAlertReminderId = reminder.id;
 
-  const friendlyDate = formatFriendlyDate(reminder.date, lang);
-  const friendlyTime = formatTime12h(reminder.time);
+  const friendlyDate = formatAppDate(reminder.date, lang);
+  const friendlyTime = formatAppTime(reminder.time);
   const spokenText = t(lang, 'reminderAlertSpoken')
     .replace('{title}', reminder.title)
     .replace('{time}', friendlyTime);
@@ -1915,12 +2076,17 @@ function showReminderAlert(reminder) {
   announce(spokenText);
 
   const isActivelyListening = appState.screen === 'voice' && appState.voice.micState === 'listening';
-  if (!isActivelyListening) {
-    speechPlayer.speak(spokenText, { lang });
+  if (!isActivelyListening && appState.preferences.spokenReminderAlerts) {
+    speakWithPreferences(spokenText, { lang });
   }
 }
 
 function checkDueReminders() {
+  const overdueHistoryUpdated = store.recordOverdueReminders(new Date());
+  if (overdueHistoryUpdated && appState.screen === 'history') {
+    render();
+  }
+  if (!appState.preferences.reminderNotifications) return;
   if (activeAlertReminderId) return;
   const due = findDueReminders(store.getReminders(), new Date());
   if (!due.length) return;

@@ -895,14 +895,24 @@ export async function recognizeIntent(rawText, uiLang = 'en', now = new Date(), 
     endpoint: options.endpoint,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
-    context: {
-      hasLastReminder: Boolean(
-        options.lastReminderId ||
-        options.conversationManager?.getLastReminder(options.reminders || [])
-      ),
-      lastOperation: options.lastOperation || null,
-      hasReminderDraft: Boolean(options.hasReminderDraft)
-    }
+    context: options.conversationManager?.getAIContext
+      ? options.conversationManager.getAIContext({
+        reminders: options.reminders || [],
+        hasReminderDraft: options.hasReminderDraft
+      })
+      : {
+        hasLastReminder: Boolean(options.lastReminderId),
+        lastOperation: options.lastOperation || null,
+        hasReminderDraft: Boolean(options.hasReminderDraft),
+        hasPendingClarification: false
+      },
+    preferences: options.preferences?.personalizationEnabled
+      ? {
+        responseStyle: options.preferences.responseStyle,
+        timeFormat: options.preferences.timeFormat,
+        dateFormat: options.preferences.dateFormat
+      }
+      : {}
   });
   const parsed = response
     ? normalizeAIResult(response, text, uiLang, now, recognitionOptions)

@@ -114,7 +114,8 @@ export function renderReadAloudScreen({
               <label for="tts-rate-select" class="form-label">${escapeHTML(t(lang, 'speedSelectLabel'))}</label>
               <select id="tts-rate-select" class="form-select" ${!ttsSupported ? 'disabled' : ''}>
                 <option value="0.82" ${Number(rate) < 0.9 ? 'selected' : ''}>${escapeHTML(t(lang, 'speedSlow'))}</option>
-                <option value="0.98" ${Number(rate) >= 0.9 ? 'selected' : ''}>${escapeHTML(t(lang, 'speedNormal'))}</option>
+                <option value="0.98" ${Number(rate) >= 0.9 && Number(rate) < 1.1 ? 'selected' : ''}>${escapeHTML(t(lang, 'speedNormal'))}</option>
+                <option value="1.15" ${Number(rate) >= 1.1 ? 'selected' : ''}>${escapeHTML(t(lang, 'preferencesSpeechFast'))}</option>
               </select>
             </div>
           </div>

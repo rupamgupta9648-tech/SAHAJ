@@ -1,16 +1,18 @@
 import { t } from '../i18n.js';
 import { icons } from '../icons.js';
-import { getReminderStatus } from '../store.js';
-import { escapeHTML, formatFriendlyDate, formatTime12h, getTodayISO } from '../utils.js';
+import { getReminderStatus, REMINDER_CATEGORIES, normalizeReminderCategory } from '../store.js';
+import { escapeHTML, formatFriendlyDate, formatTime, getTodayISO } from '../utils.js';
 
 export function renderRemindersScreen({
   lang,
+  preferences = { dateFormat: 'locale', timeFormat: '12h' },
   reminders,
   onAddClick,
   onSpeakReminder,
   onToggleComplete,
   onEditReminder,
-  onDeleteReminder
+  onDeleteReminder,
+  onHistoryClick
 }) {
   const listHtml = reminders.length
     ? `<div class="reminders-list">
@@ -40,12 +42,13 @@ export function renderRemindersScreen({
                 <div class="reminder-meta">
                   <span class="reminder-meta-item">
                     ${icons.calendar}
-                    <span>${escapeHTML(formatFriendlyDate(item.date, lang))}</span>
+                    <span>${escapeHTML(formatFriendlyDate(item.date, lang, preferences.dateFormat))}</span>
                   </span>
                   <span class="reminder-meta-item">
                     ${icons.clock}
-                    <span>${escapeHTML(formatTime12h(item.time))}</span>
+                    <span>${escapeHTML(formatTime(item.time, preferences.timeFormat))}</span>
                   </span>
+                  <span class="reminder-category-badge">${escapeHTML(t(lang, `reminderCategory_${normalizeReminderCategory(item.category, item.title)}`))}</span>
                 </div>
 
                 <div class="reminder-actions">
@@ -95,6 +98,10 @@ export function renderRemindersScreen({
           </button>
         </div>
 
+        <button type="button" id="reminder-history-btn" class="btn btn-secondary btn-full">
+          ${icons.clock}<span>${escapeHTML(t(lang, 'historyOpen'))}</span>
+        </button>
+
         ${listHtml}
 
         <div class="notice-box info" role="note">
@@ -105,6 +112,7 @@ export function renderRemindersScreen({
     `,
     mount(container) {
       container.querySelector('#add-reminder-btn')?.addEventListener('click', onAddClick);
+      container.querySelector('#reminder-history-btn')?.addEventListener('click', onHistoryClick);
       container.querySelector('#empty-speak-reminder-btn')?.addEventListener('click', onSpeakReminder);
 
       container.querySelectorAll('.js-toggle-reminder').forEach((btn) => {
@@ -123,6 +131,16 @@ export function renderRemindersScreen({
 export function renderReminderModal({ lang, initialReminder = null, onSave, onClose, onSpeakInstead }) {
   const isEdit = Boolean(initialReminder);
   const defaultDate = getTodayISO();
+  const selectedCategory = initialReminder
+    ? normalizeReminderCategory(initialReminder.category, initialReminder.title)
+    : '';
+  const categoryOptions = `
+    <option value="" ${selectedCategory === '' ? 'selected' : ''}>${escapeHTML(t(lang, 'reminderCategory_auto'))}</option>
+    ${REMINDER_CATEGORIES.map((category) => `
+    <option value="${category}" ${selectedCategory === category ? 'selected' : ''}>
+      ${escapeHTML(t(lang, `reminderCategory_${category}`))}
+    </option>
+  `).join('')}`;
 
   return {
     html: `
@@ -152,6 +170,11 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
               value="${escapeHTML(initialReminder?.title || '')}"
               required
             />
+          </div>
+
+          <div class="form-field">
+            <label for="reminder-category-input" class="form-label">${escapeHTML(t(lang, 'reminderCategoryLabel'))}</label>
+            <select id="reminder-category-input" class="form-input">${categoryOptions}</select>
           </div>
 
           <div class="reminder-form-grid">
@@ -200,6 +223,7 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
       const titleInput = modalRoot.querySelector('#reminder-title-input');
       const dateInput = modalRoot.querySelector('#reminder-date-input');
       const timeInput = modalRoot.querySelector('#reminder-time-input');
+      const categoryInput = modalRoot.querySelector('#reminder-category-input');
       const errorBox = modalRoot.querySelector('#reminder-form-error');
       const errorText = modalRoot.querySelector('#reminder-form-error-text');
 
@@ -223,8 +247,9 @@ export function renderReminderModal({ lang, initialReminder = null, onSave, onCl
         const title = titleInput?.value.trim() || '';
         const date = dateInput?.value || '';
         const time = timeInput?.value || '';
+        const category = categoryInput?.value || 'other';
 
-        const result = onSave({ title, date, time });
+        const result = onSave({ title, date, time, category });
         if (result && result.valid === false) {
           if (errorText) errorText.textContent = result.message || '';
           if (errorBox) errorBox.hidden = false;

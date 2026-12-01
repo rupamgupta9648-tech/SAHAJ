@@ -520,7 +520,8 @@ test('inbound webhook uses the conversational pipeline and scopes reminder queri
     assert.deepEqual(classified.context, {
       hasLastReminder: false,
       lastOperation: null,
-      hasReminderDraft: false
+      hasReminderDraft: false,
+      hasPendingClarification: false
     });
     assert.equal(classifyCount, 1);
 
