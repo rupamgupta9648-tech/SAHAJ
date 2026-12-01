@@ -54,18 +54,28 @@ export async function sendMessage({
   }
 }
 
-export async function getMessageStatus(messageId, { fetchImpl = globalThis.fetch } = {}) {
+export async function getMessageStatus(messageId, {
+  fetchImpl = globalThis.fetch,
+  timeoutMs = SEND_TIMEOUT_MS
+} = {}) {
   if (typeof fetchImpl !== 'function') throw new Error('network_unavailable');
-  const response = await fetchImpl(`${MESSAGE_ENDPOINT}/${encodeURIComponent(messageId)}`, {
-    headers: { Accept: 'application/json' }
-  });
-  const payload = await readResponse(response);
-  if (
-    payload.messageId !== messageId ||
-    !['sms', 'whatsapp'].includes(payload.channel) ||
-    !['pending', 'sent', 'delivered', 'failed'].includes(payload.status)
-  ) {
-    throw new Error('messaging_provider_invalid_response');
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetchImpl(`${MESSAGE_ENDPOINT}/${encodeURIComponent(messageId)}`, {
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal
+    });
+    const payload = await readResponse(response);
+    if (
+      payload.messageId !== messageId ||
+      !['sms', 'whatsapp'].includes(payload.channel) ||
+      !['pending', 'sent', 'delivered', 'failed'].includes(payload.status)
+    ) {
+      throw new Error('messaging_provider_invalid_response');
+    }
+    return payload;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return payload;
 }

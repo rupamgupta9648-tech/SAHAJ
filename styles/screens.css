@@ -343,6 +343,7 @@
 }
 
 .message-quote-box {
+  min-width: 0;
   background-color: var(--bg-secondary);
   border: 1px solid var(--purple-light);
   border-radius: 16px;
@@ -351,6 +352,7 @@
   font-weight: 500;
   line-height: 1.5;
   color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .message-actions {
@@ -403,9 +405,11 @@
 }
 
 .reminder-title {
+  min-width: 0;
   font-size: var(--text-important);
   font-weight: 700;
   color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .reminder-card.is-completed .reminder-title {
@@ -414,6 +418,7 @@
 }
 
 .reminder-meta {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -568,6 +573,7 @@
 }
 
 .history-event-meta {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -611,7 +617,7 @@
 
 .preferences-control-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   gap: 14px;
 }
 
@@ -625,8 +631,9 @@
 }
 
 .preference-toggle input {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
   accent-color: var(--brand-deep);
 }
 
@@ -670,6 +677,7 @@
 }
 
 .history-card {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -722,7 +730,7 @@
 
 .reminder-form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -737,6 +745,15 @@
 
   .reminder-form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .history-filter-actions > .btn,
+  .preferences-actions > .btn {
+    flex: 1 1 150px;
+  }
+
+  .history-event-meta {
+    justify-content: flex-start;
   }
 }
 
@@ -899,6 +916,18 @@
 }
 
 @media (min-width: 900px) {
+  .reminders-screen {
+    max-width: 860px;
+  }
+
+  .history-screen {
+    max-width: 960px;
+  }
+
+  .preferences-screen {
+    max-width: 820px;
+  }
+
   .home-screen {
     gap: 28px;
   }

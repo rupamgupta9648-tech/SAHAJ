@@ -57,6 +57,17 @@ The health endpoint is `GET /api/health`. Optional environment settings:
 - `AI_RATE_LIMIT_WINDOW_MS`: rate-limit window in milliseconds (default: `900000`)
 - `AI_RATE_LIMIT_MAX`: requests per IP per window (default: `30`)
 
+### Production exposure warning
+
+The app has no user-account system or application authentication. The AI and
+outbound messaging APIs are not authenticated, and CORS, rate limits, recipient
+allowlists, consent checks, or browser confirmation do not authenticate a
+caller. **Do not expose SAHAJ or its API endpoints to the public internet or
+untrusted users until proper production authentication, authorization, TLS,
+and network access controls have been designed, configured, and verified.**
+Never place API or provider secrets in frontend code. Twilio webhooks use
+separate provider signature verification.
+
 ## Phase 4: SMS and WhatsApp Messaging
 
 Messaging uses the official Twilio Node SDK in the backend. Twilio is selected
@@ -133,15 +144,13 @@ rule-based parser continues to handle supported commands; unsupported text
 receives a localized fallback. Keep the approved inbound sender allowlist
 limited to users who have consented to messaging.
 
-The current app has no user authentication system. Recipient allowlisting,
-explicit UI confirmation, server-side opt-in allowlisting, strict rate limits,
-and Twilio signature verification protect provider webhooks and constrain
-delivery, but the browser's outbound send and status endpoints do not
-authenticate an application user. CORS is not authentication. Do not expose
-this deployment or its outbound API to untrusted users or the public internet
-until an application authentication/authorization layer is added, preferably
-at the application or trusted reverse-proxy layer. Never put Twilio credentials
-or an API-wide secret in frontend code or expose `.env`.
+The app has no built-in user accounts or application authentication.
+Recipient allowlisting, explicit UI confirmation, server-side opt-in checks,
+strict rate limits, and Twilio signature verification constrain provider
+delivery and protect callbacks but do not authenticate browser API callers.
+**Public exposure remains prohibited until proper production authentication
+and infrastructure controls are configured and verified.** Never put Twilio
+credentials or an API-wide secret in frontend code or expose `.env`.
 
 ### Messaging verification
 
@@ -256,6 +265,32 @@ analytics, preferences, personalization request minimization, privacy controls,
 and mocked Phase 1–4 integrations. Live AI and SMS/WhatsApp provider requests
 were not verified because provider credentials are not configured; live
 microphone behavior also depends on browser permissions and device support.
+
+The six-phase end-to-end testing report is in
+[PHASE1-6-TEST-REPORT.md](./PHASE1-6-TEST-REPORT.md). It records the current
+test run, responsive browser checks, the narrow-screen fix, local production
+startup check, and provider/device-dependent tests that remain blocked.
+
+The latest code-quality and bug-fixing audit is in
+[CODE-QUALITY-AUDIT.md](./CODE-QUALITY-AUDIT.md). Its `npm test` run passed all
+97 tests, and it records syntax, dependency, browser diagnostic, and audit
+results alongside the fixes for AI preference validation and message-status
+timeouts.
+
+The latest responsive layout and browser viewport checks are documented in
+[RESPONSIVE-DESIGN-REPORT.md](./RESPONSIVE-DESIGN-REPORT.md).
+
+The production security review is documented in
+[PRODUCTION-SECURITY-AUDIT.md](./PRODUCTION-SECURITY-AUDIT.md). It found no
+critical or high-severity vulnerabilities. The API authentication gap remains
+an explicit production limitation; public exposure is prohibited until proper
+authentication and infrastructure controls are configured.
+
+The latest pre-deployment checks and blockers are in
+[DEPLOYMENT-REPORT.md](./DEPLOYMENT-REPORT.md). Render is the selected target,
+but deployment is paused: the private-access architecture and production
+authentication/network controls are not yet verified. No production build
+script exists, and no live deployment was performed.
 
 ## Running Tests
 ```bash

@@ -3,6 +3,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  max-width: 100%;
+  min-width: 0;
   gap: 10px;
   min-height: var(--touch-primary);
   padding: 14px 24px;
@@ -11,6 +13,7 @@
   font-weight: 600;
   line-height: 1.25;
   text-align: center;
+  overflow-wrap: anywhere;
   transition:
     background-color var(--duration-fast) var(--ease-calm),
     border-color var(--duration-fast) var(--ease-calm),
@@ -25,6 +28,12 @@
 .btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+.btn > svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
 }
 
 .btn-primary {
@@ -123,6 +132,7 @@
 
 /* Surfaces & Cards */
 .surface-card {
+  min-width: 0;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-surface);
@@ -149,6 +159,7 @@
 
 .app-header-inner {
   max-width: 960px;
+  min-width: 0;
   margin: 0 auto;
   min-height: var(--header-height);
   padding: 12px 20px;
@@ -165,6 +176,7 @@
   text-decoration: none;
   color: var(--text-main);
   min-height: var(--touch-min);
+  min-width: 0;
   padding: 4px 8px 4px 2px;
   border-radius: var(--radius-btn);
 }
@@ -218,7 +230,7 @@
 }
 
 .lang-pill {
-  min-height: 40px;
+  min-height: var(--touch-min);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
   font-size: 0.9375rem;
@@ -247,6 +259,7 @@
   left: 0;
   right: 0;
   z-index: 45;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   background-color: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
@@ -531,6 +544,7 @@
 .form-textarea,
 .form-select {
   width: 100%;
+  min-width: 0;
   min-height: 52px;
   padding: 14px 16px;
   border-radius: 14px;
@@ -565,7 +579,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding:
+    max(12px, env(safe-area-inset-top, 0px))
+    max(12px, env(safe-area-inset-right, 0px))
+    max(12px, env(safe-area-inset-bottom, 0px))
+    max(12px, env(safe-area-inset-left, 0px));
 }
 
 .modal-root[hidden] {
@@ -574,14 +592,16 @@
 
 .modal-card {
   width: 100%;
+  min-width: 0;
   max-width: 520px;
-  max-height: 90dvh;
+  max-height: min(90dvh, 800px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-surface-lg);
   box-shadow: 0 24px 60px rgba(41, 33, 58, 0.18);
-  padding: 28px;
+  padding: clamp(16px, 4vw, 28px);
 }
 
 /* Toast */
@@ -607,6 +627,7 @@
   color: #FFFFFF;
   font-size: var(--text-support);
   font-weight: 500;
+  overflow-wrap: anywhere;
   box-shadow: 0 12px 28px rgba(41, 33, 58, 0.22);
   pointer-events: auto;
 }
@@ -623,5 +644,23 @@
 
   .surface-card {
     padding: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-header-inner {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .lang-selector-group {
+    order: 1;
+    flex: 0 0 100%;
+    justify-content: center;
+  }
+
+  .lang-pill {
+    flex: 1 1 0;
+    padding-inline: 8px;
   }
 }

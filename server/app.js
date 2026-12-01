@@ -36,29 +36,29 @@ export function validateChatRequest(body) {
   if (typeof body.now !== 'string' || Number.isNaN(Date.parse(body.now))) {
     return { valid: false, error: 'invalid_now' };
   }
+  if (body.preferences !== undefined) {
+    if (!body.preferences || typeof body.preferences !== 'object' || Array.isArray(body.preferences)) {
+      return { valid: false, error: 'invalid_preferences' };
+    }
+    if (Object.keys(body.preferences).some((key) => !PREFERENCE_FIELDS.has(key))) {
+      return { valid: false, error: 'invalid_preferences' };
+    }
+    if (body.preferences.responseStyle !== undefined &&
+        !['concise', 'friendly'].includes(body.preferences.responseStyle)) {
+      return { valid: false, error: 'invalid_preferences' };
+    }
+    if (body.preferences.timeFormat !== undefined &&
+        !['12h', '24h'].includes(body.preferences.timeFormat)) {
+      return { valid: false, error: 'invalid_preferences' };
+    }
+    if (body.preferences.dateFormat !== undefined &&
+        !['locale', 'DMY', 'MDY', 'YMD'].includes(body.preferences.dateFormat)) {
+      return { valid: false, error: 'invalid_preferences' };
+    }
+  }
   if (body.context !== undefined) {
     if (!body.context || typeof body.context !== 'object' || Array.isArray(body.context)) {
       return { valid: false, error: 'invalid_context' };
-    }
-    if (body.preferences !== undefined) {
-      if (!body.preferences || typeof body.preferences !== 'object' || Array.isArray(body.preferences)) {
-        return { valid: false, error: 'invalid_preferences' };
-      }
-      if (Object.keys(body.preferences).some((key) => !PREFERENCE_FIELDS.has(key))) {
-        return { valid: false, error: 'invalid_preferences' };
-      }
-      if (body.preferences.responseStyle !== undefined &&
-          !['concise', 'friendly'].includes(body.preferences.responseStyle)) {
-        return { valid: false, error: 'invalid_preferences' };
-      }
-      if (body.preferences.timeFormat !== undefined &&
-          !['12h', '24h'].includes(body.preferences.timeFormat)) {
-        return { valid: false, error: 'invalid_preferences' };
-      }
-      if (body.preferences.dateFormat !== undefined &&
-          !['locale', 'DMY', 'MDY', 'YMD'].includes(body.preferences.dateFormat)) {
-        return { valid: false, error: 'invalid_preferences' };
-      }
     }
     if (Object.keys(body.context).some((key) => !CONTEXT_FIELDS.has(key))) {
       return { valid: false, error: 'invalid_context' };

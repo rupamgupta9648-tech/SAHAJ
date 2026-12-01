@@ -1007,6 +1007,18 @@ test('frontend messaging client rejects malformed provider responses as uncertai
   );
 });
 
+test('delivery status requests have a bounded timeout', async () => {
+  await assert.rejects(
+    getMessageStatus('SM123', {
+      timeoutMs: 5,
+      fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+    }),
+    (error) => error.name === 'AbortError'
+  );
+});
+
 test('message review requires a valid recipient number and displays provider status instead of simulated success', () => {
   const missingNumber = renderMessageReviewScreen({
     lang: 'en',

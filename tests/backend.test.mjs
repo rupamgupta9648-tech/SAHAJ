@@ -30,6 +30,16 @@ test('validates AI chat input and keeps conversational context minimal', () => {
     ...requestBody,
     preferences: { responseStyle: 'friendly', timeFormat: '24h', dateFormat: 'DMY' }
   }).value.preferences, { responseStyle: 'friendly', timeFormat: '24h', dateFormat: 'DMY' });
+  assert.equal(validateChatRequest({
+    ...requestBody,
+    context: undefined,
+    preferences: { responseStyle: 'untrusted' }
+  }).valid, false);
+  assert.deepEqual(validateChatRequest({
+    ...requestBody,
+    context: undefined,
+    preferences: { responseStyle: 'friendly' }
+  }).value.preferences, { responseStyle: 'friendly' });
   assert.equal(validateChatRequest({ ...requestBody, text: '  ' }).valid, false);
   assert.equal(validateChatRequest({ ...requestBody, language: 'fr' }).valid, false);
   assert.equal(

@@ -20,7 +20,6 @@ body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
 }
 
 h1, h2, h3, h4, p, ul, ol {
@@ -101,18 +100,23 @@ svg {
 }
 
 .main-content.with-chrome {
-  padding-bottom: calc(var(--nav-height) + 24px);
+  padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 24px);
 }
 
 .screen-container {
   width: 100%;
   max-width: var(--content-max-width);
+  min-width: 0;
   margin: 0 auto;
-  padding: 24px 20px 32px;
+  padding: clamp(20px, 3vw, 32px) clamp(16px, 4vw, 24px) 32px;
   flex: 1;
   display: flex;
   flex-direction: column;
   animation: fadeSlideIn var(--duration-normal) var(--ease-calm);
+}
+
+.screen-container > * {
+  min-width: 0;
 }
 
 @keyframes fadeSlideIn {
